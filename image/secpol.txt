@@ -1,0 +1,54 @@
+# Watchtower boot-image security policy.
+#
+# Compiled with secpolcompile into secpol.bin and shipped in the image
+# as /proc/boot/secpol.bin. At boot the startup script pushes it to
+# procnto with secpolpush and starts the probe under the watchtower_t
+# type with "on -T watchtower_t".
+#
+# The policy is deliberately small: the channel connections the design
+# actually uses, and the process-manager abilities the probe needs to
+# supervise a child process and run a periodic real-time thread.
+# Anything not listed stays denied for the typed probe.
+
+# The probe (server, real-time thread, and its worker children).
+type watchtower_t;
+
+# Type ID 0, the kernel/process manager's own type. It has to be
+# declared because the rules below reference it.
+type default;
+
+# The serial driver (running in the default type) attaches /dev/ser1.
+# A policy with no attach rules at all has no path-manager blob and
+# secpolpush refuses it, so the one attach the image performs is
+# spelled out here.
+allow_attach default /dev/ser1;
+
+# The probe's components talk to each other over native channels:
+# worker heartbeats and real-time statistics both land on the probe
+# server's channel, and the probe connects to the kernel's services
+# (process manager, /proc) which live in the default type.
+allow watchtower_t watchtower_t : channel connect;
+allow watchtower_t default : channel connect;
+
+# The supervisor stays in the default type (it is the process
+# manager of the probe tree) and has to reach the server's channel
+# for the startup handshake.
+allow default watchtower_t : channel connect;
+
+# Process-manager abilities for the probe: resolve paths under /proc,
+# spawn and reap the worker, signal it, create timers, raise the
+# real-time thread's priority and scheduling policy, and keep its
+# children in the same security type.
+allow watchtower_t self : ability {
+    pathspace
+    spawn
+    fork
+    wait
+    signal
+    timer
+    priority
+    schedule
+    event
+    channel_connect : watchtower_t, default
+    settypeid : watchtower_t
+};

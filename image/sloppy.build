@@ -1,0 +1,67 @@
+# "Sloppy" demo image - INTENTIONALLY MISCONFIGURED.
+#
+# This buildfile exists so the static audit has something real to
+# catch. It reproduces the classic embedded-image mistakes:
+#
+#   - a setuid-root shell (ksh with perms 4755)
+#   - the qconn remote debug agent left in the image
+#   - a world-writable configuration file
+#   - a passwd file with an empty root password
+#   - no security policy at all
+#
+# Never ship anything like this. The audit report generated from this
+# buildfile (see evidence/) shows every one of these flagged.
+#
+# @STAGE@ is substituted by watchtower.py with the build directory.
+# ${QNX_TARGET} comes from qnxsdp-env.sh.
+
+[search=${QNX_TARGET}/x86_64/boot/sys:${QNX_TARGET}/x86_64/sbin:${QNX_TARGET}/x86_64/bin:${QNX_TARGET}/x86_64/lib:${QNX_TARGET}/x86_64/usr/lib:${QNX_TARGET}/x86_64/usr/sbin]
+
+[virtual=x86_64,multiboot] boot = {
+    startup-x86 -D8250..115200 -zz -f 0,0,1000M
+    PATH=/proc/boot
+    LD_LIBRARY_PATH=/proc/boot
+    [+keeplinked uid=0 gid=0 perms=0700] procnto-smp-instr -mr -d 022 -u 066 -F 2000
+}
+
+[+script] startup-script = {
+    procmgr_symlink /proc/boot/ldqnx-64.so.2 /usr/lib/ldqnx-64.so.2
+    display_msg "Sloppy demo image booting"
+    devc-ser8250 -b 115200 &
+    waitfor /dev/ser1
+    reopen /dev/ser1
+    qconn &
+    watchtower_probe PROBE_ARGS
+}
+
+ldqnx-64.so.2
+libc.so.6=libc.so.6
+libgcc_s.so.1=libgcc_s.so.1
+libsecpol.so.1=libsecpol.so.1
+libsocket.so.4=libsocket.so.4
+libtracelog.so.1=libtracelog.so.1
+
+devc-ser8250
+on
+[type=link] waitfor=on
+
+# Remote debug agent left enabled - the audit flags this.
+qconn
+
+# Setuid-root shell - the audit flags this.
+[uid=0 gid=0 perms=4755] ksh=ksh
+[type=link] sh=ksh
+
+# World-writable configuration - the audit flags this.
+[perms=0666] app.conf = {
+debug=on
+trace=verbose
+}
+
+# Empty root password - the audit flags this.
+[perms=0644] passwd = {
+root::0:0:Superuser:/root:/bin/sh
+}
+
+# The probe, included so the image could boot the same workload.
+[uid=0 gid=0 perms=0755] watchtower_probe=@STAGE@/watchtower_probe

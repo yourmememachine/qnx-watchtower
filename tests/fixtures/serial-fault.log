@@ -1,0 +1,43 @@
+
+non UEFI or UEFI+CSM boot
+ACPI table not found (0x4746434d)
+System behaves poorly without PCID support.
+overriding mask for controller 2, vector_base 0
+Watchtower image booting
+secpol_resmgr_attach() failed: Permission denied
+Starting watchtower probe
+[watchtower] probe starting on QNX 8.0.0 (x86pc)
+[watchtower] mode=inject-fault period=50ms duration=20s
+[watchtower] security type watchtower_t: applied
+[watchtower] supervisor ready; worker pid=8197
+[watchtower] killing worker pid=8197 with SIGKILL (fault injection)
+[watchtower] worker pid=8197 missed heartbeats; asking supervisor to restart it
+[watchtower] supervisor restarted worker: pid=16389 (was_dead=1)
+[watchtower] rt task overrunning one period on purpose (fault injection)
+[watchtower] shutdown acknowledged by supervisor
+===WATCHTOWER-REPORT-BEGIN===
+version=1
+sysname=QNX
+release=8.0.0
+machine=x86pc
+fault_injected=1
+policy_type_applied=1
+process_count=5
+process=pid:1,name:procnto-smp-instr,threads:16,uid:0,priority:10,type_id:0
+process=pid:3,name:devc-ser8250,threads:3,uid:0,priority:10,type_id:0
+process=pid:4098,name:watchtower_probe,threads:2,uid:0,priority:10,type_id:1
+process=pid:4100,name:watchtower_probe,threads:1,uid:0,priority:10,type_id:0
+process=pid:16389,name:watchtower_probe,threads:1,uid:0,priority:10,type_id:1
+rt.period_ns=50000000
+rt.priority_fifo=1
+rt.samples=401
+rt.deadline_misses=1
+rt.max_lateness_ns=113815390
+rt.last_lateness_ns=0
+worker.initial_pid=8197
+worker.current_pid=16389
+worker.restarts=1
+worker.crash_detected=1
+ipc.messages_received=100
+===WATCHTOWER-REPORT-END===
+[watchtower] probe done: samples=401 misses=1 restarts=1 crash_detected=1 messages=100

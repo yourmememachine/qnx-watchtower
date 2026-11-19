@@ -1,0 +1,49 @@
+# Watchtower hardened boot image - x86_64, QEMU multiboot.
+#
+# Deliberately minimal: the kernel, the serial console driver, the
+# dynamic loader, a compiled security policy, and the probe. No shell,
+# no network services, no debug agent - there is nothing else in the
+# image to attack, and the static audit in watchtower.py verifies that
+# this stays true.
+#
+# @STAGE@ is substituted by watchtower.py with the build directory
+# (the cross-compiled probe and the compiled policy live there).
+# ${QNX_TARGET} comes from qnxsdp-env.sh.
+
+[search=${QNX_TARGET}/x86_64/boot/sys:${QNX_TARGET}/x86_64/sbin:${QNX_TARGET}/x86_64/bin:${QNX_TARGET}/x86_64/lib:${QNX_TARGET}/x86_64/usr/lib]
+
+[virtual=x86_64,multiboot] boot = {
+    startup-x86 -D8250..115200 -zz -f 0,0,1000M
+    PATH=/proc/boot
+    LD_LIBRARY_PATH=/proc/boot
+    [+keeplinked uid=0 gid=0 perms=0700] procnto-smp-instr -mr -d 022 -u 066 -F 2000
+}
+
+[+script] startup-script = {
+    procmgr_symlink /proc/boot/ldqnx-64.so.2 /usr/lib/ldqnx-64.so.2
+    display_msg "Watchtower image booting"
+    secpolpush /proc/boot/secpol.bin
+    devc-ser8250 -b 115200 &
+    waitfor /dev/ser1
+    reopen /dev/ser1
+    display_msg "Starting watchtower probe"
+    watchtower_probe PROBE_ARGS
+}
+
+# Dynamic loader and the libraries the boot programs link against.
+ldqnx-64.so.2
+libc.so.6=libc.so.6
+libgcc_s.so.1=libgcc_s.so.1
+libsecpol.so.1=libsecpol.so.1
+
+# Serial console driver and the two boot utilities the script uses.
+devc-ser8250
+secpolpush
+on
+[type=link] waitfor=on
+
+# Compiled security policy (source: image/secpol.txt).
+[perms=0444] secpol.bin=@STAGE@/secpol.bin
+
+# The probe itself: root-owned, not writable, not setuid.
+[uid=0 gid=0 perms=0755] watchtower_probe=@STAGE@/watchtower_probe
