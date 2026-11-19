@@ -369,9 +369,16 @@ static int run_supervisor(int server_pid, int server_chid)
     }
 
     int worker_dead_reaped = 0;
+    /* The buffer must be at least sizeof(struct _pulse): this
+     * channel now receives the sweep timer's pulses, and the kernel
+     * refuses to deliver a pulse into a smaller buffer (MsgReceive
+     * fails with EFAULT) - which would kill this loop at the first
+     * tick. The message payloads are only 4 bytes, but the union is
+     * sized by the pulse member. */
     union {
         uint16_t        type;
         struct restart_req req;
+        struct _pulse   pulse;
     } msg;
 
     for (;;) {
