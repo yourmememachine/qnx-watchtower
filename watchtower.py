@@ -125,8 +125,11 @@ def tool_env():
 def run_cmd(argv, env=None, timeout=600, cwd=None):
     """Run a command, echoing it, and return its stdout. Fail loudly."""
     print(f"+ {' '.join(str(a) for a in argv)}")
-    res = subprocess.run([str(a) for a in argv], env=env, cwd=cwd,
-                         capture_output=True, text=True, timeout=timeout)
+    try:
+        res = subprocess.run([str(a) for a in argv], env=env, cwd=cwd,
+                             capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SystemExit(f"command failed to run: {argv[0]}: {exc}")
     if res.stdout.strip():
         print(res.stdout.rstrip())
     if res.returncode != 0:
@@ -172,20 +175,51 @@ def build_image(env, resolved_text, build_dir, name):
 
 
 def image_listing(env, ifs):
-    """File names inside a built IFS, via dumpifs (None if unavailable)."""
+    """Entries inside a built IFS, via dumpifs -v (None if unavailable).
+
+    Returns a list of dicts {name, mode, uid, gid, is_link, target}.
+    The verbose listing carries a gid=/uid=/mode= line for every file,
+    which is what lets the audit check permissions in the built image
+    itself and not just in the buildfile that produced it.
+    """
     try:
-        out = subprocess.run(["dumpifs", str(ifs)], env=env,
+        out = subprocess.run(["dumpifs", "-v", str(ifs)], env=env,
                              capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
         return None
-    names = []
+    entries = []
+    pending = None
+    link_re = re.compile(r"(proc/boot/\S+)\s+->\s+(\S+)\s*$")
+    name_re = re.compile(r"(proc/boot/\S+)$")
+    attr_re = re.compile(r"gid=(\d+)\s+uid=(\d+)\s+mode=([0-7]+)")
     for line in out.stdout.splitlines():
-        m = re.search(r"(proc/boot/\S+)$", line.strip())
+        stripped = line.strip()
+        m = attr_re.search(stripped)
+        if m and pending is not None:
+            pending["gid"] = int(m.group(1))
+            pending["uid"] = int(m.group(2))
+            pending["mode"] = int(m.group(3), 8)
+            entries.append(pending)
+            pending = None
+            continue
+        m = link_re.search(stripped)
         if m:
-            names.append(m.group(1))
-    return names
+            if pending is not None:
+                entries.append(pending)
+            pending = {"name": m.group(1), "mode": None, "uid": None,
+                       "gid": None, "is_link": True, "target": m.group(2)}
+            continue
+        m = name_re.search(stripped)
+        if m:
+            if pending is not None:
+                entries.append(pending)
+            pending = {"name": m.group(1), "mode": None, "uid": None,
+                       "gid": None, "is_link": False, "target": None}
+    if pending is not None:
+        entries.append(pending)
+    return entries
 
 
 # --------------------------------------------------------------------------
@@ -204,27 +238,34 @@ def run_qemu(ifs, serial_log, timeout_s):
     ]
     print(f"+ {' '.join(argv)}")
     started = time.time()
-    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+    # Keep QEMU's own stderr: an early QEMU failure (bad image path,
+    # bad option) should not surface only as an unexplained NO REPORT.
+    stderr_path = serial_log.parent / (serial_log.name + ".stderr")
     completed = False
-    try:
-        while time.time() - started < timeout_s:
-            if proc.poll() is not None:
-                break
-            if serial_log.exists() and REPORT_END in serial_log.read_text(
-                    errors="replace"):
-                completed = True
-                time.sleep(1.5)     # let the final lines flush
-                break
-            time.sleep(0.5)
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=10)
+    with open(stderr_path, "wb") as stderr_file:
+        proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL,
+                                stderr=stderr_file)
+        try:
+            while time.time() - started < timeout_s:
+                # Check the log before the process state: a QEMU that
+                # exits on its own just after writing the report end
+                # marker is a completed run, not a timeout.
+                if serial_log.exists() and REPORT_END in serial_log.read_text(
+                        errors="replace"):
+                    completed = True
+                    time.sleep(1.5)     # let the final lines flush
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.5)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
     return {"completed": completed, "elapsed_s": round(time.time() - started, 1),
             "timed_out": not completed}
 
@@ -238,25 +279,70 @@ _INT_FIELDS = {
 }
 
 
+# Scalar fields a genuine probe report always carries. A block that
+# is missing any of them (or carries one as non-numeric text) is not
+# a report at all - it is a truncated or corrupt capture, and the
+# verdict logic must never see it: its defaults would read missing
+# counters as "zero misses, zero restarts" and call the run healthy.
+_REQUIRED_FIELDS = {
+    "version", "fault_injected", "policy_type_applied", "process_count",
+    "rt.period_ns", "rt.priority_fifo", "rt.samples", "rt.deadline_misses",
+    "rt.max_lateness_ns", "rt.last_lateness_ns", "worker.initial_pid",
+    "worker.current_pid", "worker.restarts", "worker.crash_detected",
+    "ipc.messages_received",
+}
+
+
+def _validate_report(rep):
+    """True only for a complete, self-consistent probe report."""
+    if rep is None:
+        return False
+    for key in _REQUIRED_FIELDS:
+        if not isinstance(rep.get(key), int):
+            return False
+    for key in ("sysname", "release", "machine"):
+        if key not in rep:
+            return False
+    # The inventory must list exactly as many processes as it counts.
+    if len(rep.get("processes", [])) != rep["process_count"]:
+        return False
+    for proc in rep["processes"]:
+        for key in ("pid", "name", "threads", "uid", "priority", "type_id"):
+            if key not in proc:
+                return False
+    return True
+
+
 def parse_serial_log(text):
     """Extract the probe's key=value report block from a serial log.
 
     Returns (report_dict_or_None, progress_lines). The report dict has
     scalar keys plus 'processes': a list of per-process dicts.
+
+    The probe prints exactly one report block per boot, so the first
+    complete, valid block in the log is the report; anything after it
+    (a concatenated log from another boot, a partial block) is
+    ignored rather than allowed to overwrite it. Blocks that fail
+    validation - missing fields, a non-numeric counter, a process
+    count that disagrees with the rows - are discarded the same way:
+    a corrupt capture yields NO REPORT, never a fabricated verdict.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
     report = None
     progress = []
     in_block = False
     current = None
+    current_valid = True
     for line in lines:
         stripped = line.strip()
         if stripped == REPORT_BEGIN:
             in_block = True
             current = {"processes": []}
+            current_valid = True
             continue
         if stripped == REPORT_END:
-            if current is not None:
+            if current is not None and current_valid and \
+                    report is None and _validate_report(current):
                 report = current
             in_block = False
             current = None
@@ -274,7 +360,10 @@ def parse_serial_log(text):
                 try:
                     current[key] = int(value)
                 except ValueError:
-                    current[key] = value
+                    # A counter that is not a number corrupts the
+                    # whole block; never pass the string downstream
+                    # (the verdict compares these fields numerically).
+                    current_valid = False
             else:
                 current[key] = value
         elif stripped.startswith("[watchtower]") or stripped.startswith("[supervisor]"):
@@ -290,17 +379,27 @@ class Entry:
     """One file entry parsed from a mkifs buildfile."""
 
     def __init__(self, path, perms=None, uid=None, gid=None,
-                 is_link=False, inline=None):
+                 is_link=False, inline=None, host=None):
         self.path = path
         self.perms = perms
         self.uid = uid
         self.gid = gid
         self.is_link = is_link
         self.inline = inline
+        # The host-side source (the right-hand side of path=host).
+        # The audit needs it: mkifs inherits a host file's mode when
+        # no perms= is spelled out, a debug agent can hide behind an
+        # innocent image name, and a passwd/startup script shipped
+        # from a host file still has content worth inspecting.
+        self.host = host
 
     @property
     def basename(self):
         return self.path.rsplit("/", 1)[-1]
+
+    @property
+    def host_basename(self):
+        return self.host.rsplit("/", 1)[-1] if self.host else None
 
 
 def _strip_comment(line):
@@ -359,12 +458,62 @@ def parse_buildfile(text):
         m = re.match(r"(?:\[([^\]]*)\]\s*)?(\S+?)(?:\s*=\s*(\S+))?\s*$", line)
         if not m:
             continue
-        attrs, name, _host = m.group(1) or "", m.group(2), m.group(3)
+        attrs, name, host = m.group(1) or "", m.group(2), m.group(3)
+        if "+script" in attrs or name == "startup-script":
+            # A startup script can also be shipped from a host file
+            # ([+script] startup-script=/path/to/script) - a perfectly
+            # normal mkifs form. Its content is script text, not a
+            # file entry: read it in so the boot checks can scan it.
+            if host:
+                content = _read_host_text(host)
+                if content is not None:
+                    script_parts.append(content)
+            continue
         entries.append(Entry(name, perms=_parse_perms(attrs),
                              uid=_parse_int(attrs, "uid"),
                              gid=_parse_int(attrs, "gid"),
-                             is_link=("type=link" in attrs.replace(" ", ""))))
+                             is_link=("type=link" in attrs.replace(" ", "")),
+                             host=host))
     return entries, "\n".join(script_parts)
+
+
+def _read_host_text(host):
+    """Content of a host file referenced by a buildfile, or None.
+
+    Only plain existing paths resolve; search-path names and
+    unsubstituted @STAGE@-style references return None, and callers
+    treat the content as uninspectable rather than as absent.
+    """
+    if not host:
+        return None
+    try:
+        path = Path(host)
+        if not path.is_file():
+            return None
+        return path.read_text(errors="replace")
+    except OSError:
+        return None
+
+
+def _effective_perms(entry):
+    """The mode an entry will actually carry in the image.
+
+    An explicit perms= wins. Without one, mkifs inherits the host
+    file's mode - so stat the host file when it resolves. Links and
+    unresolvable sources return None (not checked here; the built
+    image's own listing is cross-checked separately).
+    """
+    if entry.perms is not None:
+        return entry.perms
+    if entry.is_link or not entry.host:
+        return None
+    try:
+        path = Path(entry.host)
+        if path.is_file():
+            return path.stat().st_mode & 0o7777
+    except OSError:
+        pass
+    return None
 
 
 def _parse_perms(attrs):
@@ -381,12 +530,64 @@ def _check(name, status, detail):
     return {"name": name, "status": status, "detail": detail}
 
 
+def _strip_shell_comment(line):
+    """Drop a shell comment: a # at the start of a word ends the line."""
+    for i, ch in enumerate(line):
+        if ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i]
+    return line
+
+
+def _launched_agents(text):
+    """Debug agents a script text actually launches.
+
+    The text is tokenised the way a shell would read it: comments are
+    stripped, words are split on whitespace and the shell operators
+    ; & | ( ) < > and quotes, and a word counts as a launch when it
+    sits in command position (start of a command, after an operator,
+    after `on`, or after an environment assignment) - or when it is
+    the value of an assignment, which is how a launch gets hidden
+    behind a variable. Matching is on the basename, case-insensitive,
+    so /proc/boot/qconn, `qconn;`, `qconn>/dev/null`, "qconn" and
+    AGENT=qconn are all the same launch.
+    """
+    agents = {a.lower() for a in REMOTE_DEBUG_AGENTS}
+    found = set()
+    for raw_line in (text or "").splitlines():
+        line = _strip_shell_comment(raw_line)
+        tokens = [t for t in re.split(r"([\s;&|()<>\"']+)", line) if t != ""]
+        command_position = True
+        for tok in tokens:
+            if re.fullmatch(r"[\s;&|()<>\"']+", tok):
+                if any(c in tok for c in ";&|()"):
+                    command_position = True
+                continue
+            base = tok.rsplit("/", 1)[-1].lower()
+            if "=" in tok and not tok.startswith("/"):
+                # NAME=value: an agent bound to a variable is a
+                # launch waiting for its $NAME line.
+                value_base = tok.split("=", 1)[1].rsplit("/", 1)[-1].lower()
+                if value_base in agents:
+                    found.add(value_base)
+                continue    # the command itself may still follow
+            if command_position and base in agents:
+                found.add(base)
+            command_position = (tok == "on")
+    return sorted(found)
+
+
+# Passwords that are "set" but might as well not be.
+KNOWN_DEFAULT_PASSWORDS = {
+    "password", "admin", "qnx", "root", "default", "123456", "letmein",
+}
+
+
 def audit_entries(entries, script_text, source):
     """Run the named audit checks over parsed buildfile entries."""
     checks = []
 
     setuid = [e.path for e in entries
-              if e.perms is not None and (e.perms & 0o6000)]
+              if (p := _effective_perms(e)) is not None and (p & 0o6000)]
     if setuid:
         checks.append(_check(
             "setuid/setgid binaries", "FAIL",
@@ -397,7 +598,7 @@ def audit_entries(entries, script_text, source):
             f"{source}: no file carries setuid/setgid bits"))
 
     writable = [e.path for e in entries
-                if e.perms is not None and (e.perms & 0o002)]
+                if (p := _effective_perms(e)) is not None and (p & 0o002)]
     if writable:
         checks.append(_check(
             "world-writable files", "FAIL",
@@ -407,56 +608,128 @@ def audit_entries(entries, script_text, source):
             "world-writable files", "PASS",
             f"{source}: no world-writable files"))
 
-    names = {e.basename for e in entries}
-    agents = sorted(names & REMOTE_DEBUG_AGENTS)
-    shells = sorted(names & INTERACTIVE_SHELLS)
-    if agents:
+    # A debug agent is caught under its image name or under the name
+    # of the host file it was copied in from - shipping qconn as
+    # "nethelper" does not make it less of a debug agent. Matching is
+    # case-insensitive: QNX file names are case-sensitive, so a
+    # case-mangled copy still runs.
+    agent_entries = []
+    shell_entries = []
+    for e in entries:
+        names_l = {e.basename.lower()}
+        if e.host_basename:
+            names_l.add(e.host_basename.lower())
+        if names_l & {a.lower() for a in REMOTE_DEBUG_AGENTS}:
+            agent_entries.append(e.path)
+        elif names_l & {s.lower() for s in INTERACTIVE_SHELLS}:
+            shell_entries.append(e.path)
+    if agent_entries:
         checks.append(_check(
             "debug shells / remote debug agents", "FAIL",
-            f"{source}: remote debug agent in image: {', '.join(agents)}"
-            + (f"; interactive shell also present: {', '.join(shells)}" if shells else "")))
-    elif shells:
+            f"{source}: remote debug agent in image: {', '.join(sorted(agent_entries))}"
+            + (f"; interactive shell also present: {', '.join(sorted(shell_entries))}" if shell_entries else "")))
+    elif shell_entries:
         checks.append(_check(
             "debug shells / remote debug agents", "WARN",
-            f"{source}: interactive shell in boot image: {', '.join(shells)}"))
+            f"{source}: interactive shell in boot image: {', '.join(sorted(shell_entries))}"))
     else:
         checks.append(_check(
             "debug shells / remote debug agents", "PASS",
             f"{source}: no shell, no debug agent in image"))
 
-    if "secpol.bin" in names:
+    # The policy only counts if it is the real thing at the path the
+    # boot actually loads (/proc/boot/secpol.bin, the image root):
+    # not a link, not an empty placeholder, not a file parked at some
+    # other path - and, when the image has a startup script, the
+    # script must load it with secpolpush.
+    policy_entries = [e for e in entries if e.basename.lower() == "secpol.bin"]
+    valid_policy = []
+    for e in policy_entries:
+        if e.is_link or e.path.lower() != "secpol.bin":
+            continue
+        if e.inline is not None and not e.inline.strip():
+            continue                    # empty placeholder
+        host_text = _read_host_text(e.host) if e.host else None
+        if e.host and host_text is not None and not host_text.strip():
+            continue                    # empty host file
+        valid_policy.append(e)
+    if valid_policy and script_text and \
+            "secpolpush" not in _script_command_names(script_text):
+        checks.append(_check(
+            "security policy present", "FAIL",
+            f"{source}: secpol.bin is in the image but the startup "
+            "script never loads it (no secpolpush)"))
+    elif valid_policy:
         checks.append(_check(
             "security policy present", "PASS",
             f"{source}: secpol.bin is in the image"))
+    elif policy_entries:
+        checks.append(_check(
+            "security policy present", "FAIL",
+            f"{source}: secpol.bin is not a usable policy at "
+            "/proc/boot/secpol.bin (link, empty, or wrong path)"))
     else:
         checks.append(_check(
             "security policy present", "FAIL",
             f"{source}: no secpol.bin in the image - the kernel runs "
             "with no security policy"))
 
-    passwd = [e for e in entries if e.basename in ("passwd", "shadow")]
+    passwd = [e for e in entries
+              if e.basename.lower() in ("passwd", "shadow")]
     empty_pw = []
+    default_pw = []
+    uninspectable = []
     for e in passwd:
-        if e.inline:
-            for line in e.inline.splitlines():
-                fields = line.split(":")
-                if len(fields) >= 2 and fields[1] == "":
+        content = e.inline if e.inline is not None \
+            else _read_host_text(e.host)
+        if content is None:
+            # An account database we cannot read is not a PASS: the
+            # normal mkifs form ships it from a host file, and its
+            # content is exactly what this check exists to inspect.
+            uninspectable.append(e.basename)
+            continue
+        for line in content.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            fields = line.split(":")
+            if len(fields) >= 2:
+                if fields[1] == "":
                     empty_pw.append(f"{e.basename}:{fields[0]}")
-    if empty_pw:
+                elif fields[1] == fields[0] or \
+                        fields[1].lower() in KNOWN_DEFAULT_PASSWORDS:
+                    default_pw.append(f"{e.basename}:{fields[0]}")
+    if empty_pw or default_pw:
+        detail = f"{source}: "
+        parts = []
+        if empty_pw:
+            parts.append(f"empty password for: {', '.join(empty_pw)}")
+        if default_pw:
+            parts.append(f"default password for: {', '.join(default_pw)}")
         checks.append(_check(
-            "empty/default passwords", "FAIL",
-            f"{source}: empty password for: {', '.join(empty_pw)}"))
+            "empty/default passwords", "FAIL", detail + "; ".join(parts)))
+    elif uninspectable:
+        checks.append(_check(
+            "empty/default passwords", "WARN",
+            f"{source}: account database present but could not be "
+            f"inspected: {', '.join(uninspectable)}"))
     elif passwd:
         checks.append(_check(
             "empty/default passwords", "PASS",
-            f"{source}: account database present, no empty passwords"))
+            f"{source}: account database present, no empty or "
+            "default passwords"))
     else:
         checks.append(_check(
             "empty/default passwords", "PASS",
             f"{source}: no account database in the image"))
 
-    launched = [a for a in sorted(REMOTE_DEBUG_AGENTS)
-                if re.search(rf"(^|[\s/]){re.escape(a)}([\s&]|$)", script_text or "")]
+    # Scan the startup script and every inline file body: a second
+    # script shipped as a data file and called from the first is a
+    # classic place to hide a launch.
+    scan_text = script_text or ""
+    for e in entries:
+        if e.inline:
+            scan_text += "\n" + e.inline
+    launched = _launched_agents(scan_text)
     if launched:
         checks.append(_check(
             "debug services started at boot", "FAIL",
@@ -468,12 +741,57 @@ def audit_entries(entries, script_text, source):
     return checks
 
 
-def audit_listing(names, source):
-    """Presence-only checks over a dumpifs listing of a built image."""
+def _script_command_names(text):
+    """Basenames of commands a script invokes (first token per command)."""
+    names = set()
+    for raw_line in (text or "").splitlines():
+        line = _strip_shell_comment(raw_line)
+        for cmd in re.split(r"[;&|]", line):
+            words = cmd.split()
+            if words:
+                names.add(words[0].rsplit("/", 1)[-1].lower())
+    return names
+
+
+def audit_listing(listing, source, expected=None):
+    """Checks over a dumpifs -v listing of a built image.
+
+    `listing` is the entry dicts from image_listing(): the modes the
+    files actually carry in the image are checked here, which is the
+    point of a cross-check - a buildfile can say anything, the image
+    is what ships. When `expected` (a set of basenames) is given, the
+    listing must also contain those files: an image that silently
+    lost its payload passes every absence check above while being
+    useless, so presence of the essentials is verified too.
+    """
     checks = []
-    basenames = {n.rsplit("/", 1)[-1] for n in names}
-    agents = sorted(basenames & REMOTE_DEBUG_AGENTS)
-    shells = sorted(basenames & INTERACTIVE_SHELLS)
+    basenames = {e["name"].rsplit("/", 1)[-1] for e in listing}
+    basenames_l = {b.lower() for b in basenames}
+
+    with_modes = [e for e in listing
+                  if e["mode"] is not None and not e["is_link"]]
+    if with_modes:
+        setuid = sorted(e["name"] for e in with_modes if e["mode"] & 0o6000)
+        if setuid:
+            checks.append(_check(
+                "setuid/setgid binaries", "FAIL",
+                f"{source}: setuid/setgid bits on: {', '.join(setuid)}"))
+        else:
+            checks.append(_check(
+                "setuid/setgid binaries", "PASS",
+                f"{source}: no file carries setuid/setgid bits"))
+        writable = sorted(e["name"] for e in with_modes if e["mode"] & 0o002)
+        if writable:
+            checks.append(_check(
+                "world-writable files", "FAIL",
+                f"{source}: world-writable: {', '.join(writable)}"))
+        else:
+            checks.append(_check(
+                "world-writable files", "PASS",
+                f"{source}: no world-writable files"))
+
+    agents = sorted(basenames_l & {a.lower() for a in REMOTE_DEBUG_AGENTS})
+    shells = sorted(basenames_l & {s.lower() for s in INTERACTIVE_SHELLS})
     if agents:
         checks.append(_check(
             "debug shells / remote debug agents", "FAIL",
@@ -486,7 +804,7 @@ def audit_listing(names, source):
         checks.append(_check(
             "debug shells / remote debug agents", "PASS",
             f"{source}: no shell, no debug agent in image"))
-    if "secpol.bin" in basenames:
+    if "secpol.bin" in basenames_l:
         checks.append(_check(
             "security policy present", "PASS",
             f"{source}: secpol.bin is in the image"))
@@ -494,6 +812,16 @@ def audit_listing(names, source):
         checks.append(_check(
             "security policy present", "FAIL",
             f"{source}: no secpol.bin in the image"))
+    if expected is not None:
+        missing = sorted({e.lower() for e in expected} - basenames_l)
+        if missing:
+            checks.append(_check(
+                "expected files present", "FAIL",
+                f"{source}: image is missing: {', '.join(missing)}"))
+        else:
+            checks.append(_check(
+                "expected files present", "PASS",
+                f"{source}: all expected files are in the image"))
     return checks
 
 
@@ -532,6 +860,10 @@ def runtime_verdict(report, mode):
 
 
 def security_verdict(checks):
+    if not checks:
+        # No checks ran (e.g. `parse` re-rendering a serial log):
+        # say so, never claim a pass over an empty audit.
+        return "NOT RUN (no checks performed)"
     fails = sum(1 for c in checks if c["status"] == "FAIL")
     warns = sum(1 for c in checks if c["status"] == "WARN")
     if fails:
@@ -604,8 +936,20 @@ def render_text(report, checks, meta):
     return "\n".join(out)
 
 
+def _report_verdicts(report, checks, meta):
+    """(runtime_status, runtime_detail) shared by all renderers.
+
+    Audit mode never boots the probe, so its runtime line is
+    NOT RUN in every format - not the NO REPORT failure text that
+    runtime_verdict(None, ...) would produce.
+    """
+    if meta["mode"] == "audit":
+        return "NOT RUN", "static audit only - the probe was not booted"
+    return runtime_verdict(report, meta["mode"])
+
+
 def render_json(report, checks, meta):
-    rv, why = runtime_verdict(report, meta["mode"])
+    rv, why = _report_verdicts(report, checks, meta)
     payload = {
         "tool": "watchtower",
         "generated_at": meta["generated_at"],
@@ -624,7 +968,7 @@ def render_json(report, checks, meta):
 
 
 def render_html(report, checks, meta):
-    rv, why = runtime_verdict(report, meta["mode"])
+    rv, why = _report_verdicts(report, checks, meta)
     sv = security_verdict(checks)
 
     def esc(x):
@@ -729,6 +1073,10 @@ def make_meta(mode, image=None, serial_log=None):
 # --------------------------------------------------------------------------
 
 def cmd_run(args):
+    for opt in ("seconds", "period_ms", "timeout"):
+        value = getattr(args, opt)
+        if value is not None and value <= 0:
+            raise SystemExit(f"--{opt.replace('_', '-')} must be positive")
     env = tool_env()
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     mode = "fault" if args.inject_fault else "healthy"
@@ -741,9 +1089,9 @@ def cmd_run(args):
     probe_args = ""
     if args.inject_fault:
         probe_args += " --inject-fault"
-    if args.seconds:
+    if args.seconds is not None:
         probe_args += f" --seconds {args.seconds}"
-    if args.period_ms:
+    if args.period_ms is not None:
         probe_args += f" --period-ms {args.period_ms}"
     probe_args = probe_args.strip()
 
@@ -751,6 +1099,10 @@ def cmd_run(args):
     ifs = build_image(env, resolved, BUILD_DIR, f"watchtower-{mode}")
     outdir.mkdir(parents=True, exist_ok=True)
     serial_log = outdir / "serial.log"
+    # A reused --outdir must not let a previous run's log leak into
+    # this one: run_qemu watches the file for the report marker, and
+    # a stale marker would end the boot early and mislabel the run.
+    serial_log.unlink(missing_ok=True)
 
     result = run_qemu(ifs, serial_log, args.timeout)
     print(f"QEMU run: completed={result['completed']} "
@@ -761,8 +1113,18 @@ def cmd_run(args):
 
     checks = audit_buildfile_text(resolved, f"buildfile:{HARDENED_BUILD.name}")
     names = image_listing(env, ifs)
-    if names is not None:
-        checks += audit_listing(names, "image:dumpifs")
+    if names is None:
+        # The cross-check is part of the run's verdict (cmd_audit
+        # treats an unavailable listing as failure too); silently
+        # skipping it would let a run pass on half its audit.
+        checks.append(_check(
+            "built-image cross-check", "FAIL",
+            "dumpifs listing unavailable - the built image could "
+            "not be cross-checked"))
+    else:
+        checks += audit_listing(
+            names, "image:dumpifs",
+            expected={"watchtower_probe", "devc-ser8250"})
 
     meta = make_meta(mode, image=ifs, serial_log=serial_log)
     write_reports(report, checks, meta, outdir)
@@ -814,7 +1176,14 @@ def cmd_parse(args):
     if args.outdir:
         write_reports(report, checks, meta, Path(args.outdir))
         print(f"Reports written to {args.outdir}/")
-    return 0 if report is not None else 1
+    if report is None:
+        return 1
+    # The exit status means the same thing as in `run`: 0 only when
+    # the verdict is the expected one for the mode. A log full of
+    # anomalies is not a successful parse just because it parsed.
+    rv, _ = runtime_verdict(report, mode)
+    ok = (rv == "HEALTHY") if mode == "healthy" else (rv == "FAULTS DETECTED")
+    return 0 if ok else 1
 
 
 def main(argv=None):
