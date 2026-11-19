@@ -27,12 +27,12 @@ rt.period_ns=50000000
 rt.priority_fifo=1
 rt.samples=401
 rt.deadline_misses=0
-rt.max_lateness_ns=6290193
-rt.last_lateness_ns=928264
+rt.max_lateness_ns=2735757
+rt.last_lateness_ns=908384
 worker.initial_pid=8197
 worker.current_pid=8197
 worker.restarts=0
 worker.crash_detected=0
-ipc.messages_received=102
+ipc.messages_received=103
 ===WATCHTOWER-REPORT-END===
-[watchtower] probe done: samples=401 misses=0 restarts=0 crash_detected=0 messages=102
+[watchtower] probe done: samples=401 misses=0 restarts=0 crash_detected=0 messages=103

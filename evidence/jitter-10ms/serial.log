@@ -1,0 +1,38 @@
+
+non UEFI or UEFI+CSM boot
+ACPI table not found (0x4746434d)
+System behaves poorly without PCID support.
+overriding mask for controller 2, vector_base 0
+Watchtower image booting
+secpol_resmgr_attach() failed: Permission denied
+Starting watchtower probe
+[watchtower] probe starting on QNX 8.0.0 (x86pc)
+[watchtower] mode=healthy period=10ms duration=20s
+[watchtower] security type watchtower_t: applied
+[watchtower] supervisor ready; worker pid=8197
+===WATCHTOWER-REPORT-BEGIN===
+version=1
+sysname=QNX
+release=8.0.0
+machine=x86pc
+fault_injected=0
+policy_type_applied=1
+process_count=5
+process=pid:1,name:procnto-smp-instr,threads:16,uid:0,priority:10,type_id:0
+process=pid:4098,name:devc-ser8250,threads:3,uid:0,priority:10,type_id:0
+process=pid:4099,name:watchtower_probe,threads:2,uid:0,priority:10,type_id:1
+process=pid:4100,name:watchtower_probe,threads:1,uid:0,priority:10,type_id:0
+process=pid:8197,name:watchtower_probe,threads:1,uid:0,priority:10,type_id:1
+rt.period_ns=10000000
+rt.priority_fifo=1
+rt.samples=2006
+rt.deadline_misses=0
+rt.max_lateness_ns=8700512
+rt.last_lateness_ns=1294667
+worker.initial_pid=8197
+worker.current_pid=8197
+worker.restarts=0
+worker.crash_detected=0
+ipc.messages_received=111
+===WATCHTOWER-REPORT-END===
+[watchtower] probe done: samples=2006 misses=0 restarts=0 crash_detected=0 messages=111

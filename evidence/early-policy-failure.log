@@ -1,0 +1,10 @@
+
+non UEFI or UEFI+CSM boot
+ACPI table not found (0x4746434d)
+System behaves poorly without PCID support.
+overriding mask for controller 2, vector_base 0
+Watchtower image booting
+secpolpush: policy has no pathmgr attach rules blob
+secpolpush: failed to push policy
+Starting watchtower probe
+on: Not supported (watchtower_probe)

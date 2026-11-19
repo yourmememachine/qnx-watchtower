@@ -44,7 +44,9 @@ Three processes, one binary (`probe/probe.c`):
   `/proc/<pid>/cmdline`, `devctl(DCMD_PROC_INFO)` on `/proc/<pid>/as`.
 - **Worker** — a supervised component in its own process. It connects
   back with `ConnectAttach()` and sends heartbeat messages every
-  200 ms. If heartbeats stop, the server declares a crash.
+  200 ms. If heartbeats stop for 700 ms, the server asks the
+  supervisor to restart the worker; the crash is recorded once the
+  supervisor confirms the old worker is dead.
 - **Supervisor** — a small single-threaded process that owns the
   worker's lifecycle (create, reap, respawn), so restarts are handled
   by something that is not itself busy serving messages.
@@ -66,18 +68,19 @@ where to look:
 
 | QNX-specific technology | Where | Proof in the output |
 |---|---|---|
-| Native message passing (`ChannelCreate`, `ConnectAttach`, `MsgSend`, `MsgReceive`, `MsgReply`) | `probe/probe.c` — server loop, worker heartbeats, RT statistics, supervisor handshake and restart protocol | `ipc.messages_received` in every report (~100 per run) |
+| Native message passing (`ChannelCreate`, `ConnectAttach`, `MsgSend`, `MsgReceive`, `MsgReply`) | `probe/probe.c` — server loop, worker heartbeats, RT statistics, supervisor handshake | `ipc.messages_received` in every report (~100 per run); the restart itself is proven by the fault run's restart fields (next rows) |
 | Pulses + kernel timers (`SIGEV_PULSE`, `timer_create`, `timer_settime`) | `probe/probe.c` — RT thread wakeup, server housekeeping tick | `rt.samples` ≈ 401 per 20 s run at a 50 ms period |
 | Real-time scheduling (SCHED_FIFO priority, `ClockCycles()` deadline measurement) | `probe/probe.c` — `rt_thread()` | `rt.deadline_misses`, `rt.max_lateness_ns`; the injected overrun shows up as exactly 1 miss |
 | Microkernel process supervision (heartbeat + reap + respawn across three processes) | `probe/probe.c` — server detects, supervisor restarts | fault run: `worker.crash_detected=1`, `worker.restarts=1`, pid changes 8197 → 16389 |
 | procfs introspection (`/proc/<pid>/cmdline`, `devctl(DCMD_PROC_INFO)`) | `probe/probe.c` — `collect_processes()` | the per-process table (pid, name, threads, uid, priority, type_id) in every report |
 | Security policies (`secpolcompile`, `secpolpush`, `secpol_set_type_id`, types & abilities) | `image/secpol.txt`, boot script in `image/watchtower.build`, `try_set_policy_type()` in `probe/probe.c` | `policy_type_applied=1`; inventory shows `type_id:1` for the probe processes, `0` for kernel/driver/supervisor |
-| Boot/image customisation (`mkifs` buildfile, custom startup, multiboot IFS) | `image/watchtower.build` | the image boots with *only* kernel, serial driver, loader, policy and probe inside — `dumpifs` listing is cross-checked by the audit |
+| Boot/image customisation (`mkifs` buildfile, custom startup, multiboot IFS) | `image/watchtower.build` | the image contains only the kernel, loader, C library, serial driver, policy tooling and the probe — full `dumpifs -v` listings are saved in `evidence/healthy/dumpifs.txt` and `evidence/fault/dumpifs.txt`, and the audit cross-checks the built image's contents and modes, not just the buildfile |
 | Resource-manager serial console (`devc-ser8250`) | `image/watchtower.build` startup script | the whole report arrives over the serial console |
 
 Sample captured output from real runs is in `evidence/` (serial logs
-and rendered reports for the healthy run, the fault run, and the
-sloppy-image audit).
+and rendered reports for the healthy and fault runs, an audit report
+for the sloppy image, `dumpifs` listings of both built images, and
+two tighter-period jitter runs).
 
 ## Build and run
 
@@ -108,14 +111,17 @@ cd watchtower
 # and the sloppy fixture is supposed to FAIL - that is its job).
 ./watchtower.py audit
 
-# Re-render reports from a captured serial log.
+# Re-render reports from a captured serial log (runtime side only;
+# the security section of a parsed report reads NOT RUN, because
+# parse performs no audit).
 ./watchtower.py parse evidence/healthy/serial.log --outdir /tmp/reparsed
 ```
 
 Each `run` writes `serial.log`, `report.txt`, `report.html` and
 `report.json` into `build/run-<mode>-<timestamp>/` (or `--outdir`).
 Exit status is 0 only when the runtime verdict is the expected one
-*and* the hardened image passes every audit check.
+*and* no audit check FAILs — including the built-image cross-check,
+which FAILs the run if `dumpifs` cannot read the image.
 
 Useful options: `--seconds N` (probe run duration, default 20),
 `--period-ms N` (RT period, default 50), `--timeout S` (QEMU timeout,
@@ -128,22 +134,24 @@ verdicts, rendering) is covered by unit tests that need neither the
 SDP nor QEMU:
 
 ```sh
-python3 -m unittest discover -s tests -v    # 20 tests
+python3 -m unittest discover -s tests -v    # 53 tests
 ```
 
 ## Static audit checks
 
-The audit parses the mkifs buildfile and cross-checks the built
-image's `dumpifs` listing. Each check is named, with PASS/WARN/FAIL:
+The audit parses the mkifs buildfile — including the host files it
+pulls in, whose modes and contents are what actually land in the
+image — and cross-checks the built image's `dumpifs -v` listing
+(names, modes, owners). Each check is named, with PASS/WARN/FAIL:
 
 | Check | What it catches |
 |---|---|
-| setuid/setgid binaries | any file entry whose perms carry setuid/setgid bits |
-| world-writable files | any file entry writable by everyone |
-| debug shells / remote debug agents | `qconn`, `telnetd`, `ftpd`, `pdebug`, `gdb`, `sshd`, `inetd` in the image (FAIL); an interactive shell (WARN/FAIL) |
-| security policy present | `secpol.bin` missing from the image |
-| empty/default passwords | a `passwd`/`shadow` entry with an empty password field |
-| debug services started at boot | the startup script launching any of the debug agents |
+| setuid/setgid binaries | any file entry whose perms carry setuid/setgid bits — including modes inherited from the host file when the buildfile sets no `perms=` |
+| world-writable files | any file entry writable by everyone (same host-mode inheritance) |
+| debug shells / remote debug agents | `qconn`, `telnetd`, `ftpd`, `pdebug`, `gdb`, `sshd`, `inetd` in the image, under its image name or its host name (FAIL); an interactive shell with no debug agent (WARN) |
+| security policy present | `secpol.bin` missing from the image, present only as a link or empty file, or never pushed by the startup script |
+| empty/default passwords | a `passwd`/`shadow` entry with an empty or well-known default password, inline or in a host file |
+| debug services started at boot | the startup script (inline or a host file) launching any of the debug agents, in any quoting or punctuation form |
 
 ### The sloppy fixture
 
@@ -154,11 +162,19 @@ policy. It exists so the audit has something real to catch:
 
 ```sh
 ./watchtower.py audit --buildfile image/sloppy.build
-# SECURITY: FAIL (6 failing checks) - every planted mistake is named
+# SECURITY: FAIL (6 failing check(s), 0 warning(s)) - every planted mistake is named
 ```
 
-Its audit output is saved in `evidence/audit-sloppy/`. Never ship
-anything like it.
+The saved output in `evidence/audit-sloppy/` was produced with the
+built sloppy image as well, which adds the image-side cross-checks
+(the same mistakes seen in the `dumpifs` listing):
+
+```sh
+./watchtower.py audit --buildfile image/sloppy.build --image build/watchtower-sloppy.ifs
+# SECURITY: FAIL (10 failing check(s), 0 warning(s))
+```
+
+Never ship anything like it.
 
 ## Repository layout
 
@@ -171,6 +187,7 @@ image/secpol.txt         security policy source (secpolcompile -> secpol.bin)
 tests/test_watchtower.py host-side unit tests (no SDP/QEMU needed)
 tests/fixtures/          a real captured serial log from a fault run
 evidence/                captured serial logs + reports from real runs
+LICENSE                  Apache License 2.0
 build/                   generated artifacts (gitignored)
 ```
 
@@ -198,16 +215,21 @@ kind of thing that costs a day if you hit them cold:
   QEMU's `-kernel`. Booting through the disk IPL stalls under
   emulation; loading the IFS the way QNX's own `mkqnximage` runimage
   script does works every time.
-- **Emulation jitter is real.** Under QEMU/TCG a 10 ms RT period is
-  dominated by emulator scheduling noise (I measured hundreds of
-  spurious "misses"). The default period is 50 ms: tight enough that
-  the deliberate 3-period overrun is unmistakable (max lateness
-  ~115 ms in the fault run vs ~6 ms healthy), loose enough that a
-  healthy run is genuinely clean.
+- **Emulation jitter is real.** At the default 50 ms period a
+  healthy run is genuinely clean (max lateness 2.7 ms in the saved
+  run), and the deliberate 3-period overrun stands out clearly
+  (114 ms max lateness in the fault run). Tighten the period and
+  emulator scheduling noise takes over: at 5 ms the probe recorded
+  955 misses in 4,000 samples (`evidence/jitter-5ms/`), while a
+  10 ms run was clean on an idle host (`evidence/jitter-10ms/`) but
+  showed 221 misses in an early development run under load — the
+  threshold moves with the host, which is why 50 ms is the default.
 - **The policy has to be loaded to be believed.** Early on,
   `secpolpush` failed because the policy contained no path-manager
   attach rules; the fix was to spell out the one attach the image
-  performs (`/dev/ser1`). `secpolpush` still prints a
+  performs (`/dev/ser1`). (The boot log from that failing stage is
+  saved as `evidence/early-policy-failure.log`.) `secpolpush` still
+  prints a
   `secpol_resmgr_attach() failed` line at boot: the policy grants
   attach rights only for `/dev/ser1`, so the push tool's own
   policy-update endpoint is denied — the push itself succeeds, as

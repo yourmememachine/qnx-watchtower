@@ -20,18 +20,18 @@ code { background: #f2f2f2; padding: 0 .3rem; }
 </head>
 <body>
 <h1>Watchtower - QNX Health &amp; Security Audit</h1>
-<p>Generated 2026-11-19T17:35:29+00:00 &middot; mode <code>audit</code>
+<p>Generated 2026-11-19T18:01:59+00:00 &middot; mode <code>audit</code>
 &middot; target ?
  </p>
 <div class="verdict">
-<p><strong>Runtime:</strong> NO REPORT - the probe produced no report block - boot or probe failure</p>
-<p><strong>Security:</strong> FAIL (8 failing check(s), 0 warning(s))</p>
+<p><strong>Runtime:</strong> NOT RUN - static audit only - the probe was not booted</p>
+<p><strong>Security:</strong> FAIL (10 failing check(s), 0 warning(s))</p>
 </div>
 
 <h2>Static image audit</h2>
 <table>
 <tr><th>Status</th><th>Check</th><th>Detail</th></tr>
-<tr><td class='fail'>FAIL</td><td>setuid/setgid binaries</td><td>buildfile:sloppy.build: setuid/setgid bits on: ksh</td></tr><tr><td class='fail'>FAIL</td><td>world-writable files</td><td>buildfile:sloppy.build: world-writable: app.conf</td></tr><tr><td class='fail'>FAIL</td><td>debug shells / remote debug agents</td><td>buildfile:sloppy.build: remote debug agent in image: qconn; interactive shell also present: ksh, sh</td></tr><tr><td class='fail'>FAIL</td><td>security policy present</td><td>buildfile:sloppy.build: no secpol.bin in the image - the kernel runs with no security policy</td></tr><tr><td class='fail'>FAIL</td><td>empty/default passwords</td><td>buildfile:sloppy.build: empty password for: passwd:root</td></tr><tr><td class='fail'>FAIL</td><td>debug services started at boot</td><td>buildfile:sloppy.build: startup script launches: qconn</td></tr><tr><td class='fail'>FAIL</td><td>debug shells / remote debug agents</td><td>image:watchtower-sloppy.ifs: remote debug agent in image: qconn</td></tr><tr><td class='fail'>FAIL</td><td>security policy present</td><td>image:watchtower-sloppy.ifs: no secpol.bin in the image</td></tr>
+<tr><td class='fail'>FAIL</td><td>setuid/setgid binaries</td><td>buildfile:sloppy.build: setuid/setgid bits on: ksh</td></tr><tr><td class='fail'>FAIL</td><td>world-writable files</td><td>buildfile:sloppy.build: world-writable: app.conf</td></tr><tr><td class='fail'>FAIL</td><td>debug shells / remote debug agents</td><td>buildfile:sloppy.build: remote debug agent in image: qconn; interactive shell also present: ksh, sh</td></tr><tr><td class='fail'>FAIL</td><td>security policy present</td><td>buildfile:sloppy.build: no secpol.bin in the image - the kernel runs with no security policy</td></tr><tr><td class='fail'>FAIL</td><td>empty/default passwords</td><td>buildfile:sloppy.build: empty password for: passwd:root</td></tr><tr><td class='fail'>FAIL</td><td>debug services started at boot</td><td>buildfile:sloppy.build: startup script launches: qconn</td></tr><tr><td class='fail'>FAIL</td><td>setuid/setgid binaries</td><td>image:watchtower-sloppy.ifs: setuid/setgid bits on: proc/boot/ksh</td></tr><tr><td class='fail'>FAIL</td><td>world-writable files</td><td>image:watchtower-sloppy.ifs: world-writable: proc/boot/app.conf</td></tr><tr><td class='fail'>FAIL</td><td>debug shells / remote debug agents</td><td>image:watchtower-sloppy.ifs: remote debug agent in image: qconn</td></tr><tr><td class='fail'>FAIL</td><td>security policy present</td><td>image:watchtower-sloppy.ifs: no secpol.bin in the image</td></tr>
 </table>
 </body>
 </html>

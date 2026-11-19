@@ -14,7 +14,6 @@ Starting watchtower probe
 [watchtower] worker pid=8197 missed heartbeats; asking supervisor to restart it
 [watchtower] supervisor restarted worker: pid=16389 (was_dead=1)
 [watchtower] rt task overrunning one period on purpose (fault injection)
-[watchtower] shutdown acknowledged by supervisor
 ===WATCHTOWER-REPORT-BEGIN===
 version=1
 sysname=QNX
@@ -24,20 +23,20 @@ fault_injected=1
 policy_type_applied=1
 process_count=5
 process=pid:1,name:procnto-smp-instr,threads:16,uid:0,priority:10,type_id:0
-process=pid:3,name:devc-ser8250,threads:3,uid:0,priority:10,type_id:0
-process=pid:4098,name:watchtower_probe,threads:2,uid:0,priority:10,type_id:1
+process=pid:4098,name:devc-ser8250,threads:3,uid:0,priority:10,type_id:0
+process=pid:4099,name:watchtower_probe,threads:2,uid:0,priority:10,type_id:1
 process=pid:4100,name:watchtower_probe,threads:1,uid:0,priority:10,type_id:0
 process=pid:16389,name:watchtower_probe,threads:1,uid:0,priority:10,type_id:1
 rt.period_ns=50000000
 rt.priority_fifo=1
-rt.samples=401
+rt.samples=402
 rt.deadline_misses=1
-rt.max_lateness_ns=113815390
+rt.max_lateness_ns=114258245
 rt.last_lateness_ns=0
 worker.initial_pid=8197
 worker.current_pid=16389
 worker.restarts=1
 worker.crash_detected=1
-ipc.messages_received=100
+ipc.messages_received=101
 ===WATCHTOWER-REPORT-END===
-[watchtower] probe done: samples=401 misses=1 restarts=1 crash_detected=1 messages=100
+[watchtower] probe done: samples=402 misses=1 restarts=1 crash_detected=1 messages=101

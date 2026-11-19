@@ -20,7 +20,7 @@ code { background: #f2f2f2; padding: 0 .3rem; }
 </head>
 <body>
 <h1>Watchtower - QNX Health &amp; Security Audit</h1>
-<p>Generated 2026-11-19T17:35:20+00:00 &middot; mode <code>fault</code>
+<p>Generated 2026-11-19T17:58:07+00:00 &middot; mode <code>fault</code>
 &middot; target QNX
  8.0.0</p>
 <div class="verdict">
@@ -31,9 +31,9 @@ code { background: #f2f2f2; padding: 0 .3rem; }
 <h2>Real-time behaviour</h2>
 <table>
 <tr><th>Period</th><td>50 ms</td></tr>
-<tr><th>Samples</th><td>403</td></tr>
+<tr><th>Samples</th><td>402</td></tr>
 <tr><th>Deadline misses</th><td>1</td></tr>
-<tr><th>Max lateness</th><td>114.84 ms</td></tr>
+<tr><th>Max lateness</th><td>114.26 ms</td></tr>
 </table>
 <h2>Supervised worker</h2>
 <table>
@@ -41,7 +41,7 @@ code { background: #f2f2f2; padding: 0 .3rem; }
 <tr><th>Final pid</th><td>16389</td></tr>
 <tr><th>Restarts</th><td>1</td></tr>
 <tr><th>Crash detected</th><td>yes</td></tr>
-<tr><th>IPC messages handled</th><td>100</td></tr>
+<tr><th>IPC messages handled</th><td>101</td></tr>
 </table>
 <h2>Processes on target</h2>
 <table>
@@ -51,7 +51,7 @@ code { background: #f2f2f2; padding: 0 .3rem; }
 <h2>Static image audit</h2>
 <table>
 <tr><th>Status</th><th>Check</th><th>Detail</th></tr>
-<tr><td class='pass'>PASS</td><td>setuid/setgid binaries</td><td>buildfile:watchtower.build: no file carries setuid/setgid bits</td></tr><tr><td class='pass'>PASS</td><td>world-writable files</td><td>buildfile:watchtower.build: no world-writable files</td></tr><tr><td class='pass'>PASS</td><td>debug shells / remote debug agents</td><td>buildfile:watchtower.build: no shell, no debug agent in image</td></tr><tr><td class='pass'>PASS</td><td>security policy present</td><td>buildfile:watchtower.build: secpol.bin is in the image</td></tr><tr><td class='pass'>PASS</td><td>empty/default passwords</td><td>buildfile:watchtower.build: no account database in the image</td></tr><tr><td class='pass'>PASS</td><td>debug services started at boot</td><td>buildfile:watchtower.build: startup script starts no debug services</td></tr><tr><td class='pass'>PASS</td><td>debug shells / remote debug agents</td><td>image:dumpifs: no shell, no debug agent in image</td></tr><tr><td class='pass'>PASS</td><td>security policy present</td><td>image:dumpifs: secpol.bin is in the image</td></tr>
+<tr><td class='pass'>PASS</td><td>setuid/setgid binaries</td><td>buildfile:watchtower.build: no file carries setuid/setgid bits</td></tr><tr><td class='pass'>PASS</td><td>world-writable files</td><td>buildfile:watchtower.build: no world-writable files</td></tr><tr><td class='pass'>PASS</td><td>debug shells / remote debug agents</td><td>buildfile:watchtower.build: no shell, no debug agent in image</td></tr><tr><td class='pass'>PASS</td><td>security policy present</td><td>buildfile:watchtower.build: secpol.bin is in the image</td></tr><tr><td class='pass'>PASS</td><td>empty/default passwords</td><td>buildfile:watchtower.build: no account database in the image</td></tr><tr><td class='pass'>PASS</td><td>debug services started at boot</td><td>buildfile:watchtower.build: startup script starts no debug services</td></tr><tr><td class='pass'>PASS</td><td>setuid/setgid binaries</td><td>image:dumpifs: no file carries setuid/setgid bits</td></tr><tr><td class='pass'>PASS</td><td>world-writable files</td><td>image:dumpifs: no world-writable files</td></tr><tr><td class='pass'>PASS</td><td>debug shells / remote debug agents</td><td>image:dumpifs: no shell, no debug agent in image</td></tr><tr><td class='pass'>PASS</td><td>security policy present</td><td>image:dumpifs: secpol.bin is in the image</td></tr><tr><td class='pass'>PASS</td><td>expected files present</td><td>image:dumpifs: all expected files are in the image</td></tr>
 </table>
 </body>
 </html>

@@ -1,0 +1,46 @@
+====================================================================
+WATCHTOWER - QNX HEALTH & SECURITY AUDIT
+====================================================================
+Generated:  2026-11-19T17:59:59+00:00
+Mode:       healthy
+Image:      /home/hatch/workspace/separate-chat-earning/qnx/watchtower/build/watchtower-healthy.ifs
+Serial log: /tmp/wt-fix/jitter5/serial.log
+
+RUNTIME: ANOMALIES - deadline_misses=955, worker_restarts=0 in a run with no injected fault
+SECURITY: PASS (all checks)
+
+-- Target (from the probe, on QNX) -------------------------------
+System:     QNX 8.0.0 (x86pc)
+Policy:     watchtower_t applied
+Processes:  5
+  pid      1  procnto-smp-instr    threads=16 uid=0 prio=10 type_id=0
+  pid   4098  devc-ser8250         threads=3 uid=0 prio=10 type_id=0
+  pid   4099  watchtower_probe     threads=2 uid=0 prio=10 type_id=1
+  pid   4100  watchtower_probe     threads=1 uid=0 prio=10 type_id=0
+  pid   8197  watchtower_probe     threads=1 uid=0 prio=10 type_id=1
+
+-- Real-time behaviour ---------------------------------------------
+Period:          5 ms (SCHED_FIFO on)
+Samples:         4000
+Deadline misses: 955
+Max lateness:    20.98 ms
+
+-- Supervised worker -----------------------------------------------
+Initial pid:     8197
+Final pid:       8197
+Restarts:        0
+Crash detected:  no
+IPC messages handled by the probe server: 120
+
+-- Static image audit ----------------------------------------------
+[PASS] setuid/setgid binaries                 buildfile:watchtower.build: no file carries setuid/setgid bits
+[PASS] world-writable files                   buildfile:watchtower.build: no world-writable files
+[PASS] debug shells / remote debug agents     buildfile:watchtower.build: no shell, no debug agent in image
+[PASS] security policy present                buildfile:watchtower.build: secpol.bin is in the image
+[PASS] empty/default passwords                buildfile:watchtower.build: no account database in the image
+[PASS] debug services started at boot         buildfile:watchtower.build: startup script starts no debug services
+[PASS] setuid/setgid binaries                 image:dumpifs: no file carries setuid/setgid bits
+[PASS] world-writable files                   image:dumpifs: no world-writable files
+[PASS] debug shells / remote debug agents     image:dumpifs: no shell, no debug agent in image
+[PASS] security policy present                image:dumpifs: secpol.bin is in the image
+[PASS] expected files present                 image:dumpifs: all expected files are in the image

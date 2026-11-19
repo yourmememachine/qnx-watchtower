@@ -1,13 +1,13 @@
 {
   "tool": "watchtower",
-  "generated_at": "2026-11-19T17:35:29+00:00",
+  "generated_at": "2026-11-19T18:01:59+00:00",
   "mode": "audit",
   "image": null,
   "serial_log": null,
   "verdict": {
-    "runtime": "NO REPORT",
-    "runtime_detail": "the probe produced no report block - boot or probe failure",
-    "security": "FAIL (8 failing check(s), 0 warning(s))"
+    "runtime": "NOT RUN",
+    "runtime_detail": "static audit only - the probe was not booted",
+    "security": "FAIL (10 failing check(s), 0 warning(s))"
   },
   "target_report": null,
   "audit_checks": [
@@ -40,6 +40,16 @@
       "name": "debug services started at boot",
       "status": "FAIL",
       "detail": "buildfile:sloppy.build: startup script launches: qconn"
+    },
+    {
+      "name": "setuid/setgid binaries",
+      "status": "FAIL",
+      "detail": "image:watchtower-sloppy.ifs: setuid/setgid bits on: proc/boot/ksh"
+    },
+    {
+      "name": "world-writable files",
+      "status": "FAIL",
+      "detail": "image:watchtower-sloppy.ifs: world-writable: proc/boot/app.conf"
     },
     {
       "name": "debug shells / remote debug agents",

@@ -1,0 +1,59 @@
+  Offset     Size    Entry Name
+  400000      200        0 *.boot
+  400200      100     ---- Startup-header flags1=0x21 flags2=0 paddr_bias=0
+                           virtual
+                           little-endian
+                           compress=0 (none)
+                           preboot_size=0x200
+                           image_paddr=0x400200 stored_size=0x253e44
+                           startup_size=0x30148 imagefs_size=0x223cfc
+                           ram_paddr=0x400200 ram_size=0x253e44
+                           startup_vaddr=0x402058
+                           addr_off=0
+  400300    30048   402058 startup.*
+  430348       5c     ---- Image-header mountpoint=/
+                           flags=0x1c script=3 boot=2684354562 mntflg=0
+  4303a4      400     ---- Image-directory
+    ----     ----     ---- Root-dirent
+                           gid=0 uid=0 mode=0755 ino=1 mtime=6aff3904
+  431000    f0000     ---- proc/boot/procnto-smp-instr
+                           gid=0 uid=0 mode=0700 ino=2684354562 mtime=6aff041d
+    ----     ----     ---- proc
+                           gid=0 uid=0 mode=0755 ino=18 mtime=6aff3904
+    ----     ----     ---- proc/boot
+                           gid=0 uid=0 mode=0755 ino=19 mtime=6aff3904
+  62d000    13000     ---- proc/boot/devc-ser8250
+                           gid=0 uid=0 mode=0755 ino=2147483660 mtime=6aff0407
+    ----        d     ---- proc/boot/ldqnx-64.so -> ldqnx-64.so.2
+                           gid=0 uid=0 mode=0777 ino=2147483653 mtime=6aff042d
+  521000    3b000     ---- proc/boot/ldqnx-64.so.2
+                           gid=0 uid=0 mode=0755 ino=2147483652 mtime=6aff042d
+    ----        9     ---- proc/boot/libc.so -> libc.so.6
+                           gid=0 uid=0 mode=0777 ino=2147483655 mtime=6aff042b
+  55c000    ad000     ---- proc/boot/libc.so.6
+                           gid=0 uid=0 mode=0755 ino=2147483654 mtime=6aff042b
+    ----        d     ---- proc/boot/libgcc_s.so -> libgcc_s.so.1
+                           gid=0 uid=0 mode=0777 ino=2147483657 mtime=6aff0444
+  609000    1e000     ---- proc/boot/libgcc_s.so.1
+                           gid=0 uid=0 mode=0744 ino=2147483656 mtime=6aff0444
+    ----        e     ---- proc/boot/libsecpol.so -> libsecpol.so.1
+                           gid=0 uid=0 mode=0777 ino=2147483659 mtime=6aff0441
+  627000     6000     ---- proc/boot/libsecpol.so.1
+                           gid=0 uid=0 mode=0755 ino=2147483658 mtime=6aff0441
+  646000     9000     ---- proc/boot/on
+                           gid=0 uid=0 mode=0755 ino=2147483662 mtime=6aff044c
+  4307a4      200     ---- proc/boot/secpol.bin
+                           gid=0 uid=0 mode=0444 ino=16 mtime=6aff3904
+  640000     6000     ---- proc/boot/secpolpush
+                           gid=0 uid=0 mode=0755 ino=2147483661 mtime=6aff0441
+  4309a4      1c0     ---- proc/boot/startup-script
+                           gid=0 uid=0 mode=0644 ino=3 mtime=6aff3904
+    ----        2     ---- proc/boot/waitfor -> on
+                           gid=0 uid=0 mode=0777 ino=15 mtime=6aff3904
+  64f000     5000     ---- proc/boot/watchtower_probe
+                           gid=0 uid=0 mode=0755 ino=2147483665 mtime=6aff3904
+  654000       44     ---- Image-trailer
+Image SHA512=9eba40cbaeab920e79364a02d827a1dd99e041c5b64e37e46f805f61b43287abba4d708d80218260ebfcbae196989e2385fb69a1813f89414e7834f856e3e5b6
+Image cksum=0xd6fd5125
+Startup SHA512=9ee3ec249459a469fd3f50f32c61e21a9a94c178b30d3efff40cfbb85de830d7710cb5144b97b117959d07301f956b7fcd70a965a3c4e23c1be1d01b9c3c575f
+Startup cksum=0xeceddf99

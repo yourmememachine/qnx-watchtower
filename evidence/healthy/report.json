@@ -1,6 +1,6 @@
 {
   "tool": "watchtower",
-  "generated_at": "2026-11-19T17:34:48+00:00",
+  "generated_at": "2026-11-19T17:58:41+00:00",
   "mode": "healthy",
   "image": "/home/hatch/workspace/separate-chat-earning/qnx/watchtower/build/watchtower-healthy.ifs",
   "serial_log": "evidence/healthy/serial.log",
@@ -63,13 +63,13 @@
     "rt.priority_fifo": 1,
     "rt.samples": 401,
     "rt.deadline_misses": 0,
-    "rt.max_lateness_ns": 6290193,
-    "rt.last_lateness_ns": 928264,
+    "rt.max_lateness_ns": 2735757,
+    "rt.last_lateness_ns": 908384,
     "worker.initial_pid": 8197,
     "worker.current_pid": 8197,
     "worker.restarts": 0,
     "worker.crash_detected": 0,
-    "ipc.messages_received": 102
+    "ipc.messages_received": 103
   },
   "audit_checks": [
     {
@@ -103,6 +103,16 @@
       "detail": "buildfile:watchtower.build: startup script starts no debug services"
     },
     {
+      "name": "setuid/setgid binaries",
+      "status": "PASS",
+      "detail": "image:dumpifs: no file carries setuid/setgid bits"
+    },
+    {
+      "name": "world-writable files",
+      "status": "PASS",
+      "detail": "image:dumpifs: no world-writable files"
+    },
+    {
       "name": "debug shells / remote debug agents",
       "status": "PASS",
       "detail": "image:dumpifs: no shell, no debug agent in image"
@@ -111,6 +121,11 @@
       "name": "security policy present",
       "status": "PASS",
       "detail": "image:dumpifs: secpol.bin is in the image"
+    },
+    {
+      "name": "expected files present",
+      "status": "PASS",
+      "detail": "image:dumpifs: all expected files are in the image"
     }
   ]
 }
