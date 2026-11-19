@@ -29,7 +29,9 @@
  * The real-time thread runs at SCHED_FIFO priority, woken by a kernel
  * timer that delivers a pulse (SIGEV_PULSE) to its own channel every
  * period. It measures wakeup lateness against ClockCycles(), counts
- * deadline misses, and forwards statistics to the server by message.
+ * deadline misses, and sends a statistics snapshot to the server by
+ * message every 200 samples; the final counters are read from shared
+ * state once the thread has been joined.
  *
  * The process inventory is taken the same way pidin(1) does it: walk
  * /proc, read /proc/<pid>/cmdline, and devctl(DCMD_PROC_INFO) on
@@ -54,6 +56,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdatomic.h>
+#include <limits.h>
 #include <inttypes.h>
 #include <unistd.h>
 #include <errno.h>
@@ -117,6 +121,7 @@ struct ready_msg {
     uint16_t reserved;
     int32_t  supervisor_chid;
     int32_t  worker_pid;
+    int32_t  generation;
 };
 
 struct restart_req {
@@ -127,6 +132,7 @@ struct restart_req {
 struct restart_reply {
     int32_t  worker_pid;
     int32_t  was_dead;      /* 1 = corpse reaped, 0 = had to be killed */
+    int32_t  generation;
 };
 
 union probe_msg {
@@ -150,7 +156,8 @@ static int      g_server_chid  = -1;
 static int      g_sup_coid     = -1;    /* server -> supervisor */
 static int      g_typed        = 0;     /* running under POLICY_TYPE */
 
-static volatile int g_rt_stop = 0;
+static _Atomic int g_rt_stop = 0;   /* main -> RT thread: stop looping */
+static _Atomic int g_rt_done = 0;   /* RT thread -> main: fully exited */
 static uint64_t g_rt_samples        = 0;
 static uint64_t g_rt_misses         = 0;
 static uint64_t g_rt_max_lateness   = 0;
@@ -164,8 +171,23 @@ static uint64_t g_ipc_messages = 0;   /* MsgSend()s received by the server */
 static uint64_t now_ns(void)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Parse a non-negative int argument; fall back on malformed input
+ * instead of atoi()'s undefined behaviour on out-of-range text. */
+static int parse_int_arg(const char *s, int fallback)
+{
+    if (s == NULL)
+        return fallback;
+    char *end = NULL;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\0' || v < 0 || v > INT_MAX)
+        return fallback;
+    return (int)v;
 }
 
 static uint64_t cycles_to_ns(uint64_t cycles)
@@ -276,6 +298,25 @@ static pid_t sup_spawn_worker(int server_pid, int server_chid, int generation)
     return pid;
 }
 
+/* Wait up to tries*10 ms for the worker to be reaped. Returns 1 when
+ * the worker is gone (reaped here, or no such child exists). Only
+ * ever called with a valid pid - a failed spawn leaves worker_pid
+ * at -1, and -1 must never reach waitpid()/kill(): waitpid(-1) waits
+ * on any child and kill(-1, ...) signals every process we may signal. */
+static int sup_reap_worker(pid_t worker_pid, int tries)
+{
+    int status = 0;
+    for (int t = 0; t < tries; t++) {
+        pid_t r = waitpid(worker_pid, &status, WNOHANG);
+        if (r == worker_pid)
+            return 1;
+        if (r == -1 && errno != EINTR)
+            return 1;               /* ECHILD: already gone */
+        delay(10);
+    }
+    return 0;
+}
+
 static int run_supervisor(int server_pid, int server_chid)
 {
     int chid = ChannelCreate(0);
@@ -295,6 +336,7 @@ static int run_supervisor(int server_pid, int server_chid)
         ready.type            = MSG_SUP_READY;
         ready.supervisor_chid = chid;
         ready.worker_pid      = (int32_t)worker_pid;
+        ready.generation      = generation;
         MsgSend(server_coid, &ready, sizeof ready, NULL, 0);
         /* Detach again right away: the supervisor never initiates
          * contact after this, and holding a connection to the
@@ -306,6 +348,26 @@ static int run_supervisor(int server_pid, int server_chid)
         ConnectDetach(server_coid);
     }
 
+    /* A slow pulse on our own channel so the sweep below runs even
+     * when nobody sends us anything - in particular so a dead server
+     * is noticed. Without it this loop only wakes for messages, and
+     * the one sender that matters is the server itself. Best effort:
+     * if the timer cannot be created we still answer requests. */
+    int tick_coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
+    if (tick_coid != -1) {
+        struct sigevent tick_ev;
+        SIGEV_PULSE_INIT(&tick_ev, tick_coid, SIGEV_PULSE_PRIO_INHERIT,
+                         PULSE_TICK, 0);
+        timer_t tick_timer;
+        if (timer_create(CLOCK_MONOTONIC, &tick_ev, &tick_timer) == 0) {
+            struct itimerspec tick_it;
+            memset(&tick_it, 0, sizeof tick_it);
+            tick_it.it_value.tv_nsec    = 500 * 1000 * 1000;
+            tick_it.it_interval.tv_nsec = 500 * 1000 * 1000;
+            timer_settime(tick_timer, 0, &tick_it, NULL);
+        }
+    }
+
     int worker_dead_reaped = 0;
     union {
         uint16_t        type;
@@ -313,62 +375,64 @@ static int run_supervisor(int server_pid, int server_chid)
     } msg;
 
     for (;;) {
-        /* Sweep for dead children (the worker, if it died on its own
-         * before the server noticed; the server, if it went away). */
+        /* Sweep for a dead worker (it may have died on its own
+         * before the server noticed). The server is our parent, not
+         * our child, so it can never show up in waitpid() - notice
+         * its death by reparenting instead: once the server is gone
+         * our parent is no longer server_pid. */
         int status = 0;
         pid_t w;
         while ((w = waitpid(-1, &status, WNOHANG)) > 0) {
             if (w == worker_pid)
                 worker_dead_reaped = 1;
-            if (w == server_pid) {
-                /* Server is gone: take the worker down with us
-                 * (best effort - we are exiting anyway). */
+        }
+        if (getppid() != server_pid) {
+            /* Server is gone: take the worker down with us. */
+            if (worker_pid > 0 && !worker_dead_reaped) {
                 kill(worker_pid, SIGKILL);
-                return 0;
+                sup_reap_worker(worker_pid, 50);
             }
+            return 0;
         }
 
-        int rcvid = MsgReceive(chid, &msg, sizeof msg, NULL);
+        rcvid_t rcvid = MsgReceive(chid, &msg, sizeof msg, NULL);
         if (rcvid == -1) {
             if (errno == EINTR)
                 continue;
             return 1;
         }
         if (rcvid == 0)
-            continue;               /* no pulses expected here */
+            continue;               /* housekeeping pulse: just sweep */
 
         if (msg.type == MSG_RESTART) {
             struct restart_reply rep;
+            memset(&rep, 0, sizeof rep);
             rep.was_dead = worker_dead_reaped ? 1 : 0;
-            if (!worker_dead_reaped) {
-                /* Give the worker a moment to finish dying; if it is
-                 * hung rather than dead, stop it ourselves. Never
-                 * block indefinitely on the reap: a worker stuck in
-                 * MsgSend to the (currently blocked) server may not
-                 * die on schedule, and the new generation must start
-                 * regardless - the server tells generations apart by
-                 * pid, so a lingering old worker is harmless. */
-                int tries;
-                for (tries = 0; tries < 200; tries++) {
-                    if (waitpid(worker_pid, &status, WNOHANG) == worker_pid) {
-                        rep.was_dead = 1;
-                        break;
-                    }
-                    delay(10);
-                }
-                if (!rep.was_dead) {
+            if (!worker_dead_reaped && worker_pid > 0) {
+                /* A short grace for a worker that is already dying,
+                 * then stop it ourselves - do not spend seconds
+                 * waiting for a death nobody initiated: a hung worker
+                 * is the common case here, and the server is blocked
+                 * in its restart MsgSend for as long as we take. The
+                 * new generation must start regardless; the server
+                 * tells generations apart by pid and generation, so a
+                 * lingering old worker is harmless. */
+                if (sup_reap_worker(worker_pid, 10)) {
+                    rep.was_dead = 1;
+                } else {
                     kill(worker_pid, SIGKILL);
-                    for (tries = 0; tries < 100; tries++) {
-                        if (waitpid(worker_pid, &status, WNOHANG) == worker_pid)
-                            break;
-                        delay(10);
-                    }
+                    sup_reap_worker(worker_pid, 100);
                 }
             }
             worker_dead_reaped = 0;
             generation++;
+            /* A failed spawn stores -1 here; every use of worker_pid
+             * below and in the shutdown path is guarded by > 0, and
+             * the server validates the pid in this reply the same
+             * way before adopting it. */
             worker_pid = sup_spawn_worker(server_pid, server_chid, generation);
             rep.worker_pid = (int32_t)worker_pid;
+            rep.generation = generation;
             MsgReply(rcvid, 0, &rep, sizeof rep);
         } else if (msg.type == MSG_SHUTDOWN) {
             /* Reply first, then clean up. The worker exits on its
@@ -379,18 +443,12 @@ static int run_supervisor(int server_pid, int server_chid)
              * shutdown: the worker can be SEND-blocked on the very
              * server that is waiting for this reply. */
             MsgReply(rcvid, 0, NULL, 0);
-            int st = 0;
-            for (int tries = 0; tries < 100; tries++) {
-                if (waitpid(worker_pid, &st, WNOHANG) == worker_pid)
-                    return 0;
-                delay(10);
-            }
+            if (worker_dead_reaped || worker_pid <= 0)
+                return 0;
+            if (sup_reap_worker(worker_pid, 100))
+                return 0;
             kill(worker_pid, SIGKILL);
-            for (int tries = 0; tries < 50; tries++) {
-                if (waitpid(worker_pid, &st, WNOHANG) == worker_pid)
-                    break;
-                delay(10);
-            }
+            sup_reap_worker(worker_pid, 50);
             return 0;
         } else {
             MsgReply(rcvid, ENOSYS, NULL, 0);
@@ -403,39 +461,49 @@ static int run_supervisor(int server_pid, int server_chid)
  * Periodic task: a kernel timer delivers PULSE_RT_TIMER to this
  * thread's own channel every period. For each wakeup the thread
  * compares the actual time against the ideal schedule (start +
- * k*period) using ClockCycles(); lateness beyond one full period is
- * a deadline miss. Every 200 samples it forwards a statistics
+ * k*period) using ClockCycles(); lateness of one full period or more
+ * is a deadline miss. Every 200 samples it sends a statistics
  * snapshot to the server.
  *
- * In fault mode, once, at sample 300, the thread busy-waits for three
- * periods - a deliberate overrun that must show up as a deadline miss.
+ * In fault mode, once, at three quarters of the expected samples,
+ * the thread busy-waits for three periods - a deliberate overrun
+ * that must show up as a deadline miss. (At the defaults, 20 s at
+ * 50 ms, that is sample 300.)
+ *
+ * Shutdown protocol: the main thread sets g_rt_stop, then keeps
+ * receiving (see the drain loop in main) until this thread sets
+ * g_rt_done. The statistics MsgSend below is blocking, so a send
+ * that lands after the main loop exited would otherwise leave this
+ * thread SEND-blocked forever and the join in main would never
+ * return; the drain guarantees every send is answered, and the
+ * stop check before sending keeps the window as small as possible.
  */
 static void *rt_thread(void *unused)
 {
     (void)unused;
 
     int chid = ChannelCreate(0);
-    if (chid == -1)
+    if (chid == -1) {
+        atomic_store(&g_rt_done, 1);
         return NULL;
+    }
     int coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
-    if (coid == -1)
+    if (coid == -1) {
+        ChannelDestroy(chid);
+        atomic_store(&g_rt_done, 1);
         return NULL;
+    }
 
     struct sigevent ev;
     SIGEV_PULSE_INIT(&ev, coid, SIGEV_PULSE_PRIO_INHERIT, PULSE_RT_TIMER, 0);
 
     timer_t timerid;
-    if (timer_create(CLOCK_MONOTONIC, &ev, &timerid) == -1)
+    if (timer_create(CLOCK_MONOTONIC, &ev, &timerid) == -1) {
+        ConnectDetach(coid);
+        ChannelDestroy(chid);
+        atomic_store(&g_rt_done, 1);
         return NULL;
-
-    const uint64_t period_ns = (uint64_t)g_period_ms * 1000000ull;
-    struct itimerspec it;
-    memset(&it, 0, sizeof it);
-    it.it_value.tv_sec     = (time_t)(period_ns / 1000000000ull);
-    it.it_value.tv_nsec    = (long)(period_ns % 1000000000ull);
-    it.it_interval         = it.it_value;
-    if (timer_settime(timerid, 0, &it, NULL) == -1)
-        return NULL;
+    }
 
     int server_coid = ConnectAttach(0, getpid(), g_server_chid, 0, 0);
 
@@ -444,21 +512,55 @@ static void *rt_thread(void *unused)
         (cps / 1000ull) * (uint64_t)g_period_ms +
         ((cps % 1000ull) * (uint64_t)g_period_ms) / 1000ull;
 
+    const uint64_t period_ns = (uint64_t)g_period_ms * 1000000ull;
+    struct itimerspec it;
+    memset(&it, 0, sizeof it);
+    it.it_value.tv_sec     = (time_t)(period_ns / 1000000000ull);
+    it.it_value.tv_nsec    = (long)(period_ns % 1000000000ull);
+    it.it_interval         = it.it_value;
+
+    /* Anchor the ideal schedule before arming the timer: the first
+     * expiry is one period from the timer_settime() call, so an
+     * anchor taken after it would sit late by the arming gap and
+     * bias every lateness measurement low by that amount. */
     uint64_t start_cycles = ClockCycles();
     uint64_t expected     = start_cycles + period_cycles;
+    if (timer_settime(timerid, 0, &it, NULL) == -1) {
+        timer_delete(timerid);
+        if (server_coid != -1)
+            ConnectDetach(server_coid);
+        ConnectDetach(coid);
+        ChannelDestroy(chid);
+        atomic_store(&g_rt_done, 1);
+        return NULL;
+    }
+
+    /* Fault-injection point, scaled to the run so non-default
+     * durations/periods still inject: three quarters through the
+     * expected number of samples. */
+    uint64_t expected_samples =
+        (uint64_t)g_run_seconds * 1000ull / (uint64_t)g_period_ms;
+    uint64_t overrun_at = expected_samples * 3 / 4;
+    if (overrun_at == 0)
+        overrun_at = 1;
+
     uint64_t samples      = 0;
     int      fault_done   = 0;
 
     struct _pulse pulse;
-    while (!g_rt_stop) {
-        int rcvid = MsgReceive(chid, &pulse, sizeof pulse, NULL);
+    while (!atomic_load(&g_rt_stop)) {
+        rcvid_t rcvid = MsgReceive(chid, &pulse, sizeof pulse, NULL);
         if (rcvid == -1) {
             if (errno == EINTR)
                 continue;
             break;
         }
-        if (rcvid != 0)
-            continue;               /* we only expect pulses here */
+        if (rcvid != 0) {
+            /* We only expect pulses here, but never leave a sender
+             * blocked: answer and move on. */
+            MsgReply(rcvid, ENOSYS, NULL, 0);
+            continue;
+        }
         if (pulse.code == PULSE_RT_STOP)
             break;
         if (pulse.code != PULSE_RT_TIMER)
@@ -482,7 +584,7 @@ static void *rt_thread(void *unused)
         if ((int64_t)(now - expected) >= (int64_t)period_cycles)
             expected = now + period_cycles;
 
-        if (g_inject_fault && !fault_done && samples >= 300) {
+        if (g_inject_fault && !fault_done && samples >= overrun_at) {
             fault_done = 1;
             printf("[watchtower] rt task overrunning one period on purpose (fault injection)\n");
             uint64_t spin_end = ClockCycles() + period_cycles * 3;
@@ -491,7 +593,8 @@ static void *rt_thread(void *unused)
             }
         }
 
-        if (server_coid != -1 && (samples % 200) == 0) {
+        if (server_coid != -1 && !atomic_load(&g_rt_stop) &&
+            (samples % 200) == 0) {
             struct stats_msg st;
             memset(&st, 0, sizeof st);
             st.type             = MSG_RT_STATS;
@@ -504,8 +607,11 @@ static void *rt_thread(void *unused)
     }
 
     timer_delete(timerid);
+    if (server_coid != -1)
+        ConnectDetach(server_coid);
     ConnectDetach(coid);
     ChannelDestroy(chid);
+    atomic_store(&g_rt_done, 1);
     return NULL;
 }
 
@@ -543,8 +649,12 @@ static void read_proc_name(int pid, char *out, size_t outlen)
     const char *src = base ? base + 1 : buf;
     size_t i = 0;
     for (; src[i] != '\0' && i < outlen - 1; i++) {
-        char c = src[i];
-        out[i] = (c == ',' || c == '=' || c == ' ' || c == '\t') ? '_' : c;
+        unsigned char c = (unsigned char)src[i];
+        /* Keep the value to one printable token: separators would
+         * corrupt the key=value row, and control characters (a
+         * newline above all) would split it into fake rows. */
+        out[i] = (c == ',' || c == '=' || c == ' ' || c == '\t' ||
+                  c < 0x20 || c == 0x7f) ? '_' : (char)c;
     }
     out[i] = '\0';
     if (out[0] == '\0')
@@ -561,8 +671,10 @@ static int collect_processes(struct proc_row *rows, int max_rows)
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL && count < max_rows) {
         char *end = NULL;
+        errno = 0;
         long pid = strtol(ent->d_name, &end, 10);
-        if (end == ent->d_name || *end != '\0' || pid <= 0)
+        if (end == ent->d_name || *end != '\0' || errno == ERANGE ||
+            pid <= 0 || pid > INT_MAX)
             continue;               /* not a process directory */
 
         struct proc_row *row = &rows[count];
@@ -610,17 +722,20 @@ int main(int argc, char *argv[])
     setvbuf(stderr, NULL, _IONBF, 0);
 
     if (argc >= 5 && strcmp(argv[1], "--worker") == 0)
-        return run_worker(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
+        return run_worker(parse_int_arg(argv[2], 0),
+                          parse_int_arg(argv[3], 0),
+                          parse_int_arg(argv[4], 0));
     if (argc >= 4 && strcmp(argv[1], "--supervise") == 0)
-        return run_supervisor(atoi(argv[2]), atoi(argv[3]));
+        return run_supervisor(parse_int_arg(argv[2], 0),
+                              parse_int_arg(argv[3], 0));
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--inject-fault") == 0)
             g_inject_fault = 1;
         else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc)
-            g_run_seconds = atoi(argv[++i]);
+            g_run_seconds = parse_int_arg(argv[++i], g_run_seconds);
         else if (strcmp(argv[i], "--period-ms") == 0 && i + 1 < argc)
-            g_period_ms = atoi(argv[++i]);
+            g_period_ms = parse_int_arg(argv[++i], g_period_ms);
     }
     if (g_run_seconds < 5)  g_run_seconds = 5;
     if (g_period_ms < 1)    g_period_ms = 1;
@@ -643,18 +758,20 @@ int main(int argc, char *argv[])
 
     /* Start the supervisor now, while this process is still
      * single-threaded (see the supervisor's comment for why), then
-     * switch into the policy type before any real work happens. */
+     * switch into the policy type before any real work happens.
+     * Keep its pid: it is our child, and shutdown reaps it. */
+    pid_t sup_pid = -1;
     {
         char pid_arg[16], chid_arg[16];
         snprintf(pid_arg,  sizeof pid_arg,  "%d", getpid());
         snprintf(chid_arg, sizeof chid_arg, "%d", g_server_chid);
-        pid_t sup = fork();
-        if (sup == 0) {
+        sup_pid = fork();
+        if (sup_pid == 0) {
             execl(PROBE_PATH, "watchtower_probe", "--supervise",
                   pid_arg, chid_arg, (char *)NULL);
             _exit(127);
         }
-        if (sup == -1)
+        if (sup_pid == -1)
             fprintf(stderr, "[watchtower] fork(supervisor) failed: %s\n",
                     strerror(errno));
     }
@@ -662,17 +779,35 @@ int main(int argc, char *argv[])
     printf("[watchtower] security type %s: %s\n", POLICY_TYPE,
            g_typed ? "applied" : "not applied (no policy?)");
 
-    /* Housekeeping tick: a 100 ms periodic pulse on our own channel. */
+    /* Housekeeping tick: a 100 ms periodic pulse on our own channel.
+     * This tick is the only trigger for the fault-injection kill and
+     * the heartbeat-timeout restart, so its setup is checked: a
+     * silent failure here would disable supervision while the run
+     * otherwise looks normal. (The supervisor notices our exit via
+     * reparenting and cleans up the worker.) */
     int tick_coid = ConnectAttach(0, 0, g_server_chid, _NTO_SIDE_CHANNEL, 0);
+    if (tick_coid == -1) {
+        fprintf(stderr, "[watchtower] tick ConnectAttach failed: %s\n",
+                strerror(errno));
+        return 1;
+    }
     struct sigevent tick_ev;
     SIGEV_PULSE_INIT(&tick_ev, tick_coid, SIGEV_PULSE_PRIO_INHERIT, PULSE_TICK, 0);
     timer_t tick_timer;
-    timer_create(CLOCK_MONOTONIC, &tick_ev, &tick_timer);
+    if (timer_create(CLOCK_MONOTONIC, &tick_ev, &tick_timer) == -1) {
+        fprintf(stderr, "[watchtower] tick timer_create failed: %s\n",
+                strerror(errno));
+        return 1;
+    }
     struct itimerspec tick_it;
     memset(&tick_it, 0, sizeof tick_it);
     tick_it.it_value.tv_nsec    = 100 * 1000 * 1000;
     tick_it.it_interval.tv_nsec = 100 * 1000 * 1000;
-    timer_settime(tick_timer, 0, &tick_it, NULL);
+    if (timer_settime(tick_timer, 0, &tick_it, NULL) == -1) {
+        fprintf(stderr, "[watchtower] tick timer_settime failed: %s\n",
+                strerror(errno));
+        return 1;
+    }
 
     /* Real-time thread at FIFO priority. */
     pthread_t rt_tid;
@@ -704,6 +839,7 @@ int main(int argc, char *argv[])
      * from RESTART replies. */
     pid_t    worker_pid     = -1;
     int      worker_initial = -1;
+    int      worker_generation = -1;
     uint64_t last_hb_ns     = now_ns();
     int      restarts       = 0;
     int      crash_detected = 0;
@@ -711,13 +847,17 @@ int main(int argc, char *argv[])
 
     const uint64_t start_ns   = now_ns();
     const uint64_t run_ns     = (uint64_t)g_run_seconds * 1000000000ull;
-    const uint64_t kill_at_ns = start_ns + 6000000000ull;   /* t = 6 s */
+    /* Fault-injection kill point, scaled to the run so non-default
+     * durations still inject: three tenths in (t = 6 s at the
+     * default 20 s). */
+    const uint64_t kill_at_ns = start_ns + run_ns * 3 / 10;
 
     union probe_msg msg;
     struct _msg_info info;
 
     while (now_ns() - start_ns < run_ns) {
-        int rcvid = MsgReceive(g_server_chid, &msg, sizeof msg, &info);
+        memset(&msg, 0, sizeof msg);
+        rcvid_t rcvid = MsgReceive(g_server_chid, &msg, sizeof msg, &info);
         if (rcvid == -1) {
             if (errno == EINTR)
                 continue;
@@ -746,36 +886,64 @@ int main(int argc, char *argv[])
                 struct restart_reply rep;
                 memset(&rep, 0, sizeof rep);
                 if (MsgSend(g_sup_coid, &req, sizeof req, &rep, sizeof rep) != -1) {
-                    restarts++;
                     if (rep.was_dead)
                         crash_detected = 1;
-                    printf("[watchtower] supervisor restarted worker: pid=%d (was_dead=%d)\n",
-                           rep.worker_pid, rep.was_dead);
-                    worker_pid = rep.worker_pid;
+                    if (rep.worker_pid > 0) {
+                        /* Count and adopt the restart only when a
+                         * new worker really exists: a failed spawn
+                         * replies -1, and adopting that would both
+                         * fake the restart count and (via the
+                         * worker_pid > 0 guards) hide the failure. */
+                        restarts++;
+                        worker_pid        = rep.worker_pid;
+                        worker_generation = rep.generation;
+                        printf("[watchtower] supervisor restarted worker: pid=%d (was_dead=%d)\n",
+                               rep.worker_pid, rep.was_dead);
+                    } else {
+                        printf("[watchtower] supervisor could not respawn the worker\n");
+                        worker_pid = -1;
+                    }
                     last_hb_ns = now_ns();
                 }
             }
             continue;
         }
 
-        /* A real message from a client. */
+        /* A real message from a client. The receive buffer was
+         * zeroed above, but a sender controls how many bytes it
+         * actually sent: never read a payload field the message is
+         * too short to contain. */
         g_ipc_messages++;
         if (msg.type == MSG_HEARTBEAT) {
-            if ((pid_t)msg.hb.pid == worker_pid)
-                last_hb_ns = now_ns();
-            MsgReply(rcvid, 0, NULL, 0);
+            if (info.msglen < (int)sizeof(struct hb_msg)) {
+                MsgReply(rcvid, EINVAL, NULL, 0);
+            } else {
+                if ((pid_t)msg.hb.pid == worker_pid &&
+                    (int)msg.hb.generation == worker_generation)
+                    last_hb_ns = now_ns();
+                MsgReply(rcvid, 0, NULL, 0);
+            }
         } else if (msg.type == MSG_RT_STATS) {
-            MsgReply(rcvid, 0, NULL, 0);
+            if (info.msglen < (int)sizeof(struct stats_msg))
+                MsgReply(rcvid, EINVAL, NULL, 0);
+            else
+                MsgReply(rcvid, 0, NULL, 0);
         } else if (msg.type == MSG_SUP_READY) {
-            /* Supervisor handshake: learn its channel and the worker. */
-            g_sup_coid = ConnectAttach(0, info.pid,
-                                       msg.ready.supervisor_chid, 0, 0);
-            worker_pid     = msg.ready.worker_pid;
-            worker_initial = msg.ready.worker_pid;
-            last_hb_ns     = now_ns();
-            printf("[watchtower] supervisor ready; worker pid=%d\n",
-                   (int)worker_pid);
-            MsgReply(rcvid, 0, NULL, 0);
+            if (info.msglen < (int)sizeof(struct ready_msg)) {
+                MsgReply(rcvid, EINVAL, NULL, 0);
+            } else {
+                /* Supervisor handshake: learn its channel and the
+                 * worker. */
+                g_sup_coid = ConnectAttach(0, info.pid,
+                                           msg.ready.supervisor_chid, 0, 0);
+                worker_pid        = msg.ready.worker_pid;
+                worker_initial    = msg.ready.worker_pid;
+                worker_generation = msg.ready.generation;
+                last_hb_ns        = now_ns();
+                printf("[watchtower] supervisor ready; worker pid=%d\n",
+                       (int)worker_pid);
+                MsgReply(rcvid, 0, NULL, 0);
+            }
         } else {
             MsgReply(rcvid, ENOSYS, NULL, 0);
         }
@@ -783,13 +951,30 @@ int main(int argc, char *argv[])
 
     /* Inventory first, while everything is still alive and visible;
      * then shut down: stop the RT thread, ask the supervisor to stop
-     * the worker. The RT thread checks g_rt_stop after every timer
-     * pulse, so it leaves its receive loop within one period and can
-     * be joined directly. */
+     * the worker.
+     *
+     * The RT thread cannot simply be joined after setting g_rt_stop:
+     * it may be blocked in its statistics MsgSend, which only this
+     * thread can answer, and a stopped receive loop would leave it
+     * SEND-blocked forever. So keep receiving - with a short timeout,
+     * answering whatever arrives - until the RT thread signals that
+     * it has fully exited, and only then join it. The loop is
+     * bounded; the RT thread leaves within a period of the stop flag
+     * unless it is in a send, and a send is exactly what this loop
+     * services. */
     static struct proc_row rows[MAX_PROCS];
     int nprocs = collect_processes(rows, MAX_PROCS);
 
-    g_rt_stop = 1;
+    atomic_store(&g_rt_stop, 1);
+    for (int i = 0; i < 50 && !atomic_load(&g_rt_done); i++) {
+        uint64_t drain_ns = 100ull * 1000 * 1000;   /* 100 ms */
+        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL,
+                     &drain_ns, NULL);
+        memset(&msg, 0, sizeof msg);
+        rcvid_t rcvid = MsgReceive(g_server_chid, &msg, sizeof msg, &info);
+        if (rcvid > 0)
+            MsgReply(rcvid, 0, NULL, 0);
+    }
     pthread_join(rt_tid, NULL);
     timer_delete(tick_timer);
 
@@ -797,7 +982,21 @@ int main(int argc, char *argv[])
         struct restart_req req;
         memset(&req, 0, sizeof req);
         req.type = MSG_SHUTDOWN;
-        MsgSend(g_sup_coid, &req, sizeof req, NULL, 0);
+        if (MsgSend(g_sup_coid, &req, sizeof req, NULL, 0) == -1)
+            fprintf(stderr, "[watchtower] supervisor shutdown request failed: %s\n",
+                    strerror(errno));
+    }
+    /* The supervisor replies before it cleans up, so give it a
+     * bounded moment to finish and reap it - it is our child. If it
+     * outlives the bound it still exits on its own (its worker is
+     * gone and its next sweep notices the reparenting). */
+    if (sup_pid > 0) {
+        int st = 0;
+        for (int tries = 0; tries < 200; tries++) {
+            if (waitpid(sup_pid, &st, WNOHANG) == sup_pid)
+                break;
+            delay(10);
+        }
     }
 
     printf("%s\n", REPORT_BEGIN);

@@ -2,8 +2,9 @@
 #
 # Compiled with secpolcompile into secpol.bin and shipped in the image
 # as /proc/boot/secpol.bin. At boot the startup script pushes it to
-# procnto with secpolpush and starts the probe under the watchtower_t
-# type with "on -T watchtower_t".
+# procnto with secpolpush; the probe's server and worker then switch
+# themselves into the watchtower_t type with secpol_set_type_id()
+# (the supervisor deliberately stays in the default type).
 #
 # The policy is deliberately small: the channel connections the design
 # actually uses, and the process-manager abilities the probe needs to
