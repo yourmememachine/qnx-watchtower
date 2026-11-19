@@ -1,0 +1,18 @@
+====================================================================
+WATCHTOWER - QNX HEALTH & SECURITY AUDIT
+====================================================================
+Generated:  2026-11-19T17:35:29+00:00
+Mode:       audit
+
+RUNTIME: not run (static audit only)
+SECURITY: FAIL (8 failing check(s), 0 warning(s))
+
+-- Static image audit ----------------------------------------------
+[FAIL] setuid/setgid binaries                 buildfile:sloppy.build: setuid/setgid bits on: ksh
+[FAIL] world-writable files                   buildfile:sloppy.build: world-writable: app.conf
+[FAIL] debug shells / remote debug agents     buildfile:sloppy.build: remote debug agent in image: qconn; interactive shell also present: ksh, sh
+[FAIL] security policy present                buildfile:sloppy.build: no secpol.bin in the image - the kernel runs with no security policy
+[FAIL] empty/default passwords                buildfile:sloppy.build: empty password for: passwd:root
+[FAIL] debug services started at boot         buildfile:sloppy.build: startup script launches: qconn
+[FAIL] debug shells / remote debug agents     image:watchtower-sloppy.ifs: remote debug agent in image: qconn
+[FAIL] security policy present                image:watchtower-sloppy.ifs: no secpol.bin in the image

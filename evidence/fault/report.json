@@ -1,0 +1,116 @@
+{
+  "tool": "watchtower",
+  "generated_at": "2026-11-19T17:35:20+00:00",
+  "mode": "fault",
+  "image": "/home/hatch/workspace/separate-chat-earning/qnx/watchtower/build/watchtower-fault.ifs",
+  "serial_log": "evidence/fault/serial.log",
+  "verdict": {
+    "runtime": "FAULTS DETECTED",
+    "runtime_detail": "injected crash detected and worker restarted (1 restart(s)); injected deadline overrun recorded (1 miss(es))",
+    "security": "PASS (all checks)"
+  },
+  "target_report": {
+    "processes": [
+      {
+        "pid": 1,
+        "name": "procnto-smp-instr",
+        "threads": 16,
+        "uid": 0,
+        "priority": 10,
+        "type_id": 0
+      },
+      {
+        "pid": 4098,
+        "name": "devc-ser8250",
+        "threads": 3,
+        "uid": 0,
+        "priority": 10,
+        "type_id": 0
+      },
+      {
+        "pid": 4099,
+        "name": "watchtower_probe",
+        "threads": 2,
+        "uid": 0,
+        "priority": 10,
+        "type_id": 1
+      },
+      {
+        "pid": 4100,
+        "name": "watchtower_probe",
+        "threads": 1,
+        "uid": 0,
+        "priority": 10,
+        "type_id": 0
+      },
+      {
+        "pid": 16389,
+        "name": "watchtower_probe",
+        "threads": 1,
+        "uid": 0,
+        "priority": 10,
+        "type_id": 1
+      }
+    ],
+    "version": 1,
+    "sysname": "QNX",
+    "release": "8.0.0",
+    "machine": "x86pc",
+    "fault_injected": 1,
+    "policy_type_applied": 1,
+    "process_count": 5,
+    "rt.period_ns": 50000000,
+    "rt.priority_fifo": 1,
+    "rt.samples": 403,
+    "rt.deadline_misses": 1,
+    "rt.max_lateness_ns": 114837085,
+    "rt.last_lateness_ns": 0,
+    "worker.initial_pid": 8197,
+    "worker.current_pid": 16389,
+    "worker.restarts": 1,
+    "worker.crash_detected": 1,
+    "ipc.messages_received": 100
+  },
+  "audit_checks": [
+    {
+      "name": "setuid/setgid binaries",
+      "status": "PASS",
+      "detail": "buildfile:watchtower.build: no file carries setuid/setgid bits"
+    },
+    {
+      "name": "world-writable files",
+      "status": "PASS",
+      "detail": "buildfile:watchtower.build: no world-writable files"
+    },
+    {
+      "name": "debug shells / remote debug agents",
+      "status": "PASS",
+      "detail": "buildfile:watchtower.build: no shell, no debug agent in image"
+    },
+    {
+      "name": "security policy present",
+      "status": "PASS",
+      "detail": "buildfile:watchtower.build: secpol.bin is in the image"
+    },
+    {
+      "name": "empty/default passwords",
+      "status": "PASS",
+      "detail": "buildfile:watchtower.build: no account database in the image"
+    },
+    {
+      "name": "debug services started at boot",
+      "status": "PASS",
+      "detail": "buildfile:watchtower.build: startup script starts no debug services"
+    },
+    {
+      "name": "debug shells / remote debug agents",
+      "status": "PASS",
+      "detail": "image:dumpifs: no shell, no debug agent in image"
+    },
+    {
+      "name": "security policy present",
+      "status": "PASS",
+      "detail": "image:dumpifs: secpol.bin is in the image"
+    }
+  ]
+}

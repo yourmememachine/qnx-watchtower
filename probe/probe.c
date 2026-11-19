@@ -235,13 +235,20 @@ static int run_worker(int server_pid, int server_chid, int generation)
 /*
  * The supervisor is this binary re-executed with:
  *   --supervise <server-pid> <server-chid>
- * The server starts it before creating any threads, because process
- * creation from inside the multithreaded server does not complete in
- * this environment (observed directly: a second spawnl() never
- * returned once the real-time thread existed). The supervisor stays
- * single-threaded and does nothing but own the worker's lifecycle:
- * spawn it, answer restart requests (reap the old one, spawn the
- * next generation), and shut it down on request.
+ * The server starts it before creating any threads, and the
+ * supervisor stays single-threaded for one reason: process creation
+ * duplicates the creator's open connections, and a connection whose
+ * owner cannot service the duplication right then - the server's
+ * channel, while the server itself is blocked waiting for a reply,
+ * or a channel owned by the creating process with other threads
+ * attached - deadlocks the create (observed directly, with both
+ * spawnl() and fork(): the second process creation in such a state
+ * never returned). So all lifecycle work lives in this one
+ * single-threaded process, which holds no long-lived client
+ * connections at all (see the ConnectDetach after the handshake).
+ * It does nothing but own the worker's lifecycle: create it, answer
+ * restart requests (reap the old one, create the next generation),
+ * and shut it down on request.
  */
 static pid_t sup_spawn_worker(int server_pid, int server_chid, int generation)
 {
@@ -250,11 +257,11 @@ static pid_t sup_spawn_worker(int server_pid, int server_chid, int generation)
     snprintf(chid_arg, sizeof chid_arg, "%d", server_chid);
     snprintf(gen_arg,  sizeof gen_arg,  "%d", generation);
 
-    /* fork()+execve(), not spawnl(): in this image a process's second
-     * spawnl()/posix_spawn() call was observed to never return, while
-     * fork()+execve() works repeatedly. The supervisor is
-     * single-threaded, so forking here is safe; the child execs
-     * immediately and calls nothing else in between. */
+    /* fork()+execve() from this single thread; the child execs
+     * immediately and calls nothing else in between. Safe here
+     * because the supervisor is single-threaded and, per the note at
+     * the top of this mode, holds no client connections while it
+     * creates processes. */
     pid_t pid = fork();
     if (pid == -1) {
         fprintf(stderr, "[supervisor] fork(worker) failed: %s\n",

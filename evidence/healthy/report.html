@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Watchtower - QNX Health &amp; Security Audit</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 56rem;
+       padding: 0 1rem; color: #1a1a1a; }
+h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 1.6rem; }
+table { border-collapse: collapse; width: 100%; margin: .5rem 0; }
+th, td { border: 1px solid #ccc; padding: .35rem .6rem; text-align: left;
+         font-size: .92rem; }
+th { background: #f2f2f2; }
+.pass { color: #0a7d2c; font-weight: 600; }
+.warn { color: #b26a00; font-weight: 600; }
+.fail { color: #b00020; font-weight: 600; }
+.verdict { background: #f7f7f7; border: 1px solid #ddd; padding: .8rem 1rem; }
+code { background: #f2f2f2; padding: 0 .3rem; }
+</style>
+</head>
+<body>
+<h1>Watchtower - QNX Health &amp; Security Audit</h1>
+<p>Generated 2026-11-19T17:34:48+00:00 &middot; mode <code>healthy</code>
+&middot; target QNX
+ 8.0.0</p>
+<div class="verdict">
+<p><strong>Runtime:</strong> HEALTHY - real-time task met every deadline; supervised worker never restarted</p>
+<p><strong>Security:</strong> PASS (all checks)</p>
+</div>
+
+<h2>Real-time behaviour</h2>
+<table>
+<tr><th>Period</th><td>50 ms</td></tr>
+<tr><th>Samples</th><td>401</td></tr>
+<tr><th>Deadline misses</th><td>0</td></tr>
+<tr><th>Max lateness</th><td>6.29 ms</td></tr>
+</table>
+<h2>Supervised worker</h2>
+<table>
+<tr><th>Initial pid</th><td>8197</td></tr>
+<tr><th>Final pid</th><td>8197</td></tr>
+<tr><th>Restarts</th><td>0</td></tr>
+<tr><th>Crash detected</th><td>no</td></tr>
+<tr><th>IPC messages handled</th><td>102</td></tr>
+</table>
+<h2>Processes on target</h2>
+<table>
+<tr><th>pid</th><th>name</th><th>threads</th><th>uid</th><th>priority</th><th>type_id</th></tr>
+<tr><td>1</td><td>procnto-smp-instr</td><td>16</td><td>0</td><td>10</td><td>0</td></tr><tr><td>4098</td><td>devc-ser8250</td><td>3</td><td>0</td><td>10</td><td>0</td></tr><tr><td>4099</td><td>watchtower_probe</td><td>2</td><td>0</td><td>10</td><td>1</td></tr><tr><td>4100</td><td>watchtower_probe</td><td>1</td><td>0</td><td>10</td><td>0</td></tr><tr><td>8197</td><td>watchtower_probe</td><td>1</td><td>0</td><td>10</td><td>1</td></tr>
+</table>
+<h2>Static image audit</h2>
+<table>
+<tr><th>Status</th><th>Check</th><th>Detail</th></tr>
+<tr><td class='pass'>PASS</td><td>setuid/setgid binaries</td><td>buildfile:watchtower.build: no file carries setuid/setgid bits</td></tr><tr><td class='pass'>PASS</td><td>world-writable files</td><td>buildfile:watchtower.build: no world-writable files</td></tr><tr><td class='pass'>PASS</td><td>debug shells / remote debug agents</td><td>buildfile:watchtower.build: no shell, no debug agent in image</td></tr><tr><td class='pass'>PASS</td><td>security policy present</td><td>buildfile:watchtower.build: secpol.bin is in the image</td></tr><tr><td class='pass'>PASS</td><td>empty/default passwords</td><td>buildfile:watchtower.build: no account database in the image</td></tr><tr><td class='pass'>PASS</td><td>debug services started at boot</td><td>buildfile:watchtower.build: startup script starts no debug services</td></tr><tr><td class='pass'>PASS</td><td>debug shells / remote debug agents</td><td>image:dumpifs: no shell, no debug agent in image</td></tr><tr><td class='pass'>PASS</td><td>security policy present</td><td>image:dumpifs: secpol.bin is in the image</td></tr>
+</table>
+</body>
+</html>

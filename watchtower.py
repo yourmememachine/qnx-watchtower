@@ -76,20 +76,24 @@ def find_sdp():
 def licence_home():
     """HOME value under which the SDP licence is registered.
 
-    The toolchain verifies the licence against $HOME/.qnx. On this
-    machine the licence was activated with HOME=/root, so prefer that
-    when it holds a licence and the current HOME does not.
+    The toolchain verifies the licence against the licences file in
+    $HOME/.qnx/license/. On this machine the licence was activated
+    with HOME=/root (the current HOME has only an empty directory
+    there), so prefer whichever HOME actually holds a licences file.
     """
-    home = Path.home()
-    if (home / ".qnx" / "license").exists():
-        return str(home)
-    root_qnx = Path("/root/.qnx/license")
-    try:
-        if root_qnx.exists() and os.access("/root", os.R_OK | os.X_OK):
-            return "/root"
-    except OSError:
-        pass
-    return str(home)
+    def has_licence(home):
+        try:
+            f = Path(home) / ".qnx" / "license" / "licenses"
+            return f.is_file() and f.stat().st_size > 0
+        except OSError:
+            return False
+
+    home = str(Path.home())
+    if has_licence(home):
+        return home
+    if has_licence("/root"):
+        return "/root"
+    return home
 
 
 _TOOL_ENV = None
@@ -118,10 +122,10 @@ def tool_env():
     return parsed
 
 
-def run_cmd(argv, env=None, timeout=600):
+def run_cmd(argv, env=None, timeout=600, cwd=None):
     """Run a command, echoing it, and return its stdout. Fail loudly."""
     print(f"+ {' '.join(str(a) for a in argv)}")
-    res = subprocess.run([str(a) for a in argv], env=env,
+    res = subprocess.run([str(a) for a in argv], env=env, cwd=cwd,
                          capture_output=True, text=True, timeout=timeout)
     if res.stdout.strip():
         print(res.stdout.rstrip())
@@ -161,7 +165,9 @@ def build_image(env, resolved_text, build_dir, name):
     buildfile = build_dir / f"{name}.resolved.build"
     buildfile.write_text(resolved_text)
     ifs = build_dir / f"{name}.ifs"
-    run_cmd(["mkifs", buildfile, ifs], env=env)
+    # mkifs drops a .sym file for the kernel into the working
+    # directory; keep it inside build/ instead of the repo root.
+    run_cmd(["mkifs", buildfile, ifs], env=env, cwd=build_dir)
     return ifs
 
 

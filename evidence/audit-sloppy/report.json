@@ -1,0 +1,55 @@
+{
+  "tool": "watchtower",
+  "generated_at": "2026-11-19T17:35:29+00:00",
+  "mode": "audit",
+  "image": null,
+  "serial_log": null,
+  "verdict": {
+    "runtime": "NO REPORT",
+    "runtime_detail": "the probe produced no report block - boot or probe failure",
+    "security": "FAIL (8 failing check(s), 0 warning(s))"
+  },
+  "target_report": null,
+  "audit_checks": [
+    {
+      "name": "setuid/setgid binaries",
+      "status": "FAIL",
+      "detail": "buildfile:sloppy.build: setuid/setgid bits on: ksh"
+    },
+    {
+      "name": "world-writable files",
+      "status": "FAIL",
+      "detail": "buildfile:sloppy.build: world-writable: app.conf"
+    },
+    {
+      "name": "debug shells / remote debug agents",
+      "status": "FAIL",
+      "detail": "buildfile:sloppy.build: remote debug agent in image: qconn; interactive shell also present: ksh, sh"
+    },
+    {
+      "name": "security policy present",
+      "status": "FAIL",
+      "detail": "buildfile:sloppy.build: no secpol.bin in the image - the kernel runs with no security policy"
+    },
+    {
+      "name": "empty/default passwords",
+      "status": "FAIL",
+      "detail": "buildfile:sloppy.build: empty password for: passwd:root"
+    },
+    {
+      "name": "debug services started at boot",
+      "status": "FAIL",
+      "detail": "buildfile:sloppy.build: startup script launches: qconn"
+    },
+    {
+      "name": "debug shells / remote debug agents",
+      "status": "FAIL",
+      "detail": "image:watchtower-sloppy.ifs: remote debug agent in image: qconn"
+    },
+    {
+      "name": "security policy present",
+      "status": "FAIL",
+      "detail": "image:watchtower-sloppy.ifs: no secpol.bin in the image"
+    }
+  ]
+}
