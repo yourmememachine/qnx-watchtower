@@ -12,8 +12,13 @@ The end-to-end proof (real QEMU boots) lives in evidence/, produced
 by ./watchtower.py run and ./watchtower.py run --inject-fault.
 """
 
+import contextlib
+import io
 import json
+import os
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -91,6 +96,53 @@ class TestParseSerialLog(unittest.TestCase):
             "===WATCHTOWER-REPORT-BEGIN===\nversion=1\n")
         self.assertIsNone(report)
 
+    def test_empty_block_is_not_a_report(self):
+        # Delimiters alone must never read as "zero misses, zero
+        # restarts" - that would fabricate a HEALTHY verdict.
+        report, _ = wt.parse_serial_log(
+            "===WATCHTOWER-REPORT-BEGIN===\n===WATCHTOWER-REPORT-END===\n")
+        self.assertIsNone(report)
+
+    def test_non_numeric_counter_invalidates_block(self):
+        text = HEALTHY_BLOCK.replace("rt.samples=401", "rt.samples=abc")
+        report, _ = wt.parse_serial_log(text)
+        self.assertIsNone(report)
+
+    def test_process_count_mismatch_invalidates_block(self):
+        text = HEALTHY_BLOCK.replace("process_count=2", "process_count=99")
+        report, _ = wt.parse_serial_log(text)
+        self.assertIsNone(report)
+
+    def test_first_valid_block_wins(self):
+        # A concatenated second block must not overwrite the first.
+        second = HEALTHY_BLOCK.replace("rt.deadline_misses=0",
+                                       "rt.deadline_misses=5")
+        report, _ = wt.parse_serial_log(HEALTHY_BLOCK + second)
+        self.assertIsNotNone(report)
+        self.assertEqual(report["rt.deadline_misses"], 0)
+
+    def test_crlf_block_parses(self):
+        report, _ = wt.parse_serial_log(HEALTHY_BLOCK.replace("\n", "\r\n"))
+        self.assertIsNotNone(report)
+        self.assertEqual(report["sysname"], "QNX")
+
+    def test_supervisor_progress_lines_collected(self):
+        text = "[supervisor] worker restarted\n" + HEALTHY_BLOCK
+        _, progress = wt.parse_serial_log(text)
+        self.assertTrue(any("supervisor" in line for line in progress))
+
+    def test_real_healthy_evidence_log(self):
+        text = (ROOT / "evidence" / "healthy" / "serial.log").read_text(
+            errors="replace")
+        report, _ = wt.parse_serial_log(text)
+        self.assertIsNotNone(report)
+        self.assertEqual(report["fault_injected"], 0)
+        self.assertEqual(report["rt.deadline_misses"], 0)
+        self.assertEqual(report["worker.restarts"], 0)
+        self.assertEqual(len(report["processes"]), report["process_count"])
+        status, _ = wt.runtime_verdict(report, "healthy")
+        self.assertEqual(status, "HEALTHY")
+
 
 class TestParseBuildfile(unittest.TestCase):
     def setUp(self):
@@ -104,6 +156,11 @@ class TestParseBuildfile(unittest.TestCase):
         self.assertIn("watchtower_probe", by_name)
         self.assertIn("devc-ser8250", by_name)
         self.assertEqual(by_name["watchtower_probe"].perms, 0o755)
+        self.assertEqual(by_name["watchtower_probe"].uid, 0)
+        self.assertEqual(by_name["watchtower_probe"].gid, 0)
+        self.assertEqual(by_name["secpol.bin"].perms, 0o444)
+        self.assertTrue(by_name["waitfor"].is_link)
+        self.assertFalse(by_name["watchtower_probe"].is_link)
         self.assertNotIn("ksh", by_name)
         self.assertNotIn("qconn", by_name)
         self.assertIn("watchtower_probe", script)
@@ -120,9 +177,13 @@ class TestParseBuildfile(unittest.TestCase):
     def test_boot_block_not_misparsed(self):
         entries, _ = wt.parse_buildfile(self.hardened)
         names = {e.basename for e in entries}
-        # Lines inside the [virtual] boot block are not file entries.
+        # Lines inside the [virtual] boot block are not file entries,
+        # including the kernel line, which carries perms and would
+        # poison the audit if it leaked in as a file entry.
         self.assertNotIn("startup-x86", names)
         self.assertNotIn("PATH=/proc/boot", names)
+        self.assertNotIn("procnto-smp-instr", names)
+        self.assertEqual(len(entries), 10)
 
 
 class TestAudit(unittest.TestCase):
@@ -157,15 +218,155 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(by_name["debug shells / remote debug agents"], "WARN")
         self.assertEqual(by_name["security policy present"], "PASS")
 
+    def _listing(self, *names_modes):
+        return [{"name": n, "mode": m, "uid": 0, "gid": 0,
+                 "is_link": False, "target": None} for n, m in names_modes]
+
     def test_listing_checks(self):
-        good = ["proc/boot/procnto-smp-instr", "proc/boot/secpol.bin",
-                "proc/boot/watchtower_probe"]
+        good = self._listing(("proc/boot/procnto-smp-instr", 0o700),
+                             ("proc/boot/secpol.bin", 0o444),
+                             ("proc/boot/watchtower_probe", 0o755))
         checks = wt.audit_listing(good, "test")
+        self.assertEqual(len(checks), 4)
         self.assertTrue(all(c["status"] == "PASS" for c in checks))
-        bad = good + ["proc/boot/qconn"]
+        bad = good + self._listing(("proc/boot/qconn", 0o755))
         checks = wt.audit_listing(bad, "test")
         by_name = self._by_name(checks)
         self.assertEqual(by_name["debug shells / remote debug agents"], "FAIL")
+
+    def test_listing_shell_only_is_warn(self):
+        listing = self._listing(("proc/boot/secpol.bin", 0o444),
+                                ("proc/boot/ksh", 0o755))
+        by_name = self._by_name(wt.audit_listing(listing, "test"))
+        self.assertEqual(by_name["debug shells / remote debug agents"], "WARN")
+
+    def test_listing_missing_policy_fails(self):
+        listing = self._listing(("proc/boot/watchtower_probe", 0o755))
+        by_name = self._by_name(wt.audit_listing(listing, "test"))
+        self.assertEqual(by_name["security policy present"], "FAIL")
+
+    def test_listing_image_modes_are_checked(self):
+        # The cross-check reads the modes in the built image itself:
+        # a setuid file the buildfile never mentioned is caught here.
+        listing = self._listing(("proc/boot/secpol.bin", 0o444),
+                                ("proc/boot/ksh", 0o4755),
+                                ("proc/boot/app.conf", 0o666))
+        by_name = self._by_name(wt.audit_listing(listing, "test"))
+        self.assertEqual(by_name["setuid/setgid binaries"], "FAIL")
+        self.assertEqual(by_name["world-writable files"], "FAIL")
+
+    def test_listing_expected_files(self):
+        listing = self._listing(("proc/boot/secpol.bin", 0o444),
+                                ("proc/boot/watchtower_probe", 0o755))
+        checks = wt.audit_listing(
+            listing, "test", expected={"watchtower_probe", "devc-ser8250"})
+        self.assertEqual(len(checks), 5)
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["expected files present"], "FAIL")
+        listing += self._listing(("proc/boot/devc-ser8250", 0o755))
+        by_name = self._by_name(wt.audit_listing(
+            listing, "test", expected={"watchtower_probe", "devc-ser8250"}))
+        self.assertEqual(by_name["expected files present"], "PASS")
+
+
+class TestAuditEvasions(unittest.TestCase):
+    """Regression tests for ways a bad image used to pass the audit."""
+
+    def _by_name(self, checks):
+        return {c["name"]: c["status"] for c in checks}
+
+    def test_no_perms_inherits_host_mode(self):
+        # Without perms=, mkifs copies the host file's mode into the
+        # image - the audit must look at that mode, not skip the file.
+        with tempfile.TemporaryDirectory() as td:
+            host = Path(td) / "hostbin"
+            host.write_text("x")
+            os.chmod(host, 0o6777)
+            checks = wt.audit_buildfile_text(f"helper={host}\n", "test")
+            by_name = self._by_name(checks)
+            self.assertEqual(by_name["setuid/setgid binaries"], "FAIL")
+            self.assertEqual(by_name["world-writable files"], "FAIL")
+
+    def test_renamed_debug_agent_caught(self):
+        checks = wt.audit_buildfile_text("nethelper=qconn\n", "test")
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["debug shells / remote debug agents"], "FAIL")
+
+    def test_case_variant_agent_caught(self):
+        checks = wt.audit_buildfile_text("Qconn=qconn\n", "test")
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["debug shells / remote debug agents"], "FAIL")
+
+    def test_host_file_passwd_is_read(self):
+        with tempfile.TemporaryDirectory() as td:
+            pw = Path(td) / "passwd"
+            pw.write_text("root::0:0:Superuser:/root:/bin/sh\n")
+            checks = wt.audit_buildfile_text(
+                f"[perms=0644] passwd={pw}\n", "test")
+            by_name = self._by_name(checks)
+            self.assertEqual(by_name["empty/default passwords"], "FAIL")
+
+    def test_uninspectable_passwd_is_warn_not_pass(self):
+        checks = wt.audit_buildfile_text(
+            "passwd=/nonexistent/passwd\n", "test")
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["empty/default passwords"], "WARN")
+
+    def test_passwd_with_real_password_passes(self):
+        text = "[perms=0644] passwd = {\nroot:*:0:0::/root:/bin/sh\n}\n"
+        checks = wt.audit_buildfile_text(text, "test")
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["empty/default passwords"], "PASS")
+
+    def test_default_password_caught(self):
+        text = "[perms=0644] passwd = {\nroot:root:0:0::/root:/bin/sh\n}\n"
+        checks = wt.audit_buildfile_text(text, "test")
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["empty/default passwords"], "FAIL")
+
+    def test_setgid_only_caught(self):
+        checks = wt.audit_buildfile_text("[perms=2755] tool=/x\n", "test")
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["setuid/setgid binaries"], "FAIL")
+
+    def test_boot_launch_punctuation_caught(self):
+        for form in ("qconn;", "(qconn &)", "qconn>/dev/null",
+                     '"qconn" &', "AGENT=qconn\n$AGENT &"):
+            text = f"[+script] startup-script = {{\n {form}\n}}\n"
+            checks = wt.audit_buildfile_text(text, "test")
+            by_name = self._by_name(checks)
+            self.assertEqual(by_name["debug services started at boot"],
+                             "FAIL", form)
+
+    def test_boot_comment_is_not_a_launch(self):
+        text = ("[+script] startup-script = {\n"
+                " # qconn & was removed, do not re-add\n"
+                " devc-ser8250 &\n}\n")
+        checks = wt.audit_buildfile_text(text, "test")
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["debug services started at boot"], "PASS")
+
+    def test_host_file_startup_script_is_scanned(self):
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "startup.sh"
+            script.write_text("qconn &\n")
+            checks = wt.audit_buildfile_text(
+                f"[+script] startup-script={script}\n", "test")
+            by_name = self._by_name(checks)
+            self.assertEqual(by_name["debug services started at boot"], "FAIL")
+
+    def test_secpol_link_is_not_a_policy(self):
+        checks = wt.audit_buildfile_text(
+            "[type=link] secpol.bin=watchtower_probe\n", "test")
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["security policy present"], "FAIL")
+
+    def test_secpol_never_pushed_fails(self):
+        text = ("[+script] startup-script = {\n devc-ser8250 &\n}\n"
+                "[perms=0444] secpol.bin=/tmp/secpol.bin\n")
+        checks = wt.audit_buildfile_text(text, "test")
+        by_name = self._by_name(checks)
+        self.assertEqual(by_name["security policy present"], "FAIL")
 
 
 class TestVerdict(unittest.TestCase):
@@ -194,17 +395,40 @@ class TestVerdict(unittest.TestCase):
         status, _ = wt.runtime_verdict(self._report(), "fault")
         self.assertEqual(status, "FAULT MISSED")
 
+    def test_fault_partial_detection_is_missed(self):
+        # The fault verdict needs BOTH detections: a crash with no
+        # deadline miss, or a miss with no crash, is a miss.
+        status, _ = wt.runtime_verdict(
+            self._report(**{"worker.restarts": 1,
+                            "worker.crash_detected": 1}), "fault")
+        self.assertEqual(status, "FAULT MISSED")
+        status, _ = wt.runtime_verdict(
+            self._report(**{"rt.deadline_misses": 1}), "fault")
+        self.assertEqual(status, "FAULT MISSED")
+
     def test_no_report(self):
         status, _ = wt.runtime_verdict(None, "healthy")
         self.assertEqual(status, "NO REPORT")
 
+    def test_verdict_explanation_text(self):
+        _, why = wt.runtime_verdict(self._report(), "healthy")
+        self.assertIn("met every deadline", why)
+
     def test_security_verdict(self):
-        self.assertTrue(wt.security_verdict(
-            [{"status": "PASS"}]).startswith("PASS"))
-        self.assertTrue(wt.security_verdict(
-            [{"status": "WARN"}]).startswith("WARN"))
-        self.assertTrue(wt.security_verdict(
-            [{"status": "PASS"}, {"status": "FAIL"}]).startswith("FAIL"))
+        self.assertEqual(wt.security_verdict([{"status": "PASS"}]),
+                         "PASS (all checks)")
+        self.assertEqual(wt.security_verdict([{"status": "WARN"}]),
+                         "WARN (1 warning(s))")
+        self.assertEqual(
+            wt.security_verdict([{"status": "FAIL"}, {"status": "WARN"},
+                                 {"status": "WARN"}]),
+            "FAIL (1 failing check(s), 2 warning(s))")
+
+    def test_security_verdict_no_checks_is_not_a_pass(self):
+        # An empty check list means no audit ran; it must never be
+        # rendered as a pass.
+        self.assertEqual(wt.security_verdict([]),
+                         "NOT RUN (no checks performed)")
 
 
 class TestRender(unittest.TestCase):
@@ -226,11 +450,81 @@ class TestRender(unittest.TestCase):
         self.assertIn("watchtower_probe", page)
         self.assertIn("Static image audit", page)
 
+    def test_html_escapes_process_names(self):
+        report, _ = wt.parse_serial_log(HEALTHY_BLOCK)
+        report["processes"][0]["name"] = "<script>alert(1)</script>"
+        page = wt.render_html(report, self.checks, self.meta)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertNotIn("<script>alert", page)
+
     def test_text_contents(self):
         text = wt.render_text(self.report, self.checks, self.meta)
         self.assertIn("RUNTIME: HEALTHY", text)
         self.assertIn("SECURITY: PASS", text)
         self.assertIn("Deadline misses: 0", text)
+        self.assertIn("Samples:         401", text)
+        self.assertIn("IPC messages handled by the probe server: 102", text)
+
+    def test_audit_mode_runtime_is_not_run_everywhere(self):
+        meta = wt.make_meta("audit")
+        payload = json.loads(wt.render_json(None, self.checks, meta))
+        self.assertEqual(payload["verdict"]["runtime"], "NOT RUN")
+        page = wt.render_html(None, self.checks, meta)
+        self.assertIn("NOT RUN", page)
+        self.assertNotIn("boot or probe failure", page)
+        text = wt.render_text(None, self.checks, meta)
+        self.assertIn("RUNTIME: not run (static audit only)", text)
+
+    def test_fmt_ns_units(self):
+        self.assertEqual(wt._fmt_ns(500), "500 ns")
+        self.assertEqual(wt._fmt_ns(1500), "1.5 us")
+        self.assertEqual(wt._fmt_ns(2_500_000), "2.50 ms")
+        self.assertEqual(wt._fmt_ns(None), "-")
+
+
+class TestCli(unittest.TestCase):
+    """Exit-code behaviour of the subcommands that need no SDP/QEMU."""
+
+    def _quiet(self, func, args):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return func(args)
+
+    def test_parse_exit_codes(self):
+        healthy = types.SimpleNamespace(
+            log=str(ROOT / "evidence" / "healthy" / "serial.log"),
+            outdir=None)
+        self.assertEqual(self._quiet(wt.cmd_parse, healthy), 0)
+        fault = types.SimpleNamespace(
+            log=str(FIXTURES / "serial-fault.log"), outdir=None)
+        self.assertEqual(self._quiet(wt.cmd_parse, fault), 0)
+        with tempfile.TemporaryDirectory() as td:
+            anomaly = Path(td) / "anomaly.log"
+            anomaly.write_text(HEALTHY_BLOCK.replace(
+                "rt.deadline_misses=0", "rt.deadline_misses=3"))
+            args = types.SimpleNamespace(log=str(anomaly), outdir=None)
+            self.assertEqual(self._quiet(wt.cmd_parse, args), 1)
+            empty = Path(td) / "empty.log"
+            empty.write_text("boot noise only\n")
+            args = types.SimpleNamespace(log=str(empty), outdir=None)
+            self.assertEqual(self._quiet(wt.cmd_parse, args), 1)
+
+    def test_audit_exit_codes(self):
+        both = types.SimpleNamespace(buildfile=None, image=None,
+                                     outdir=None)
+        self.assertEqual(self._quiet(wt.cmd_audit, both), 1)
+        hardened = types.SimpleNamespace(
+            buildfile=str(ROOT / "image" / "watchtower.build"),
+            image=None, outdir=None)
+        self.assertEqual(self._quiet(wt.cmd_audit, hardened), 0)
+
+    def test_resolve_buildfile_substitutes(self):
+        text = wt.resolve_buildfile(
+            ROOT / "image" / "watchtower.build", Path("/tmp/stage"),
+            "--inject-fault")
+        self.assertNotIn("@STAGE@", text)
+        self.assertNotIn("PROBE_ARGS", text)
+        self.assertIn("/tmp/stage", text)
+        self.assertIn("--inject-fault", text)
 
 
 if __name__ == "__main__":
