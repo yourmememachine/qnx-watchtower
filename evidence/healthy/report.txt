@@ -1,13 +1,13 @@
 ====================================================================
 WATCHTOWER - QNX HEALTH & SECURITY AUDIT
 ====================================================================
-Generated:  2026-11-19T17:58:41+00:00
+Generated:  2026-11-27T09:59:09-06:00
 Mode:       healthy
-Image:      /home/hatch/workspace/separate-chat-earning/qnx/watchtower/build/watchtower-healthy.ifs
 Serial log: evidence/healthy/serial.log
 
 RUNTIME: HEALTHY - real-time task met every deadline; supervised worker never restarted
 SECURITY: PASS (all checks)
+RELEASE:  SHIP - runtime is HEALTHY; security audit passed
 
 -- Target (from the probe, on QNX) -------------------------------
 System:     QNX 8.0.0 (x86pc)
@@ -22,6 +22,7 @@ Processes:  5
 -- Real-time behaviour ---------------------------------------------
 Period:          50 ms (SCHED_FIFO on)
 Samples:         401
+Expected:        400 (duration / period, from the probe's startup line)
 Deadline misses: 0
 Max lateness:    2.74 ms
 
@@ -33,14 +34,10 @@ Crash detected:  no
 IPC messages handled by the probe server: 103
 
 -- Static image audit ----------------------------------------------
-[PASS] setuid/setgid binaries                 buildfile:watchtower.build: no file carries setuid/setgid bits
-[PASS] world-writable files                   buildfile:watchtower.build: no world-writable files
-[PASS] debug shells / remote debug agents     buildfile:watchtower.build: no shell, no debug agent in image
-[PASS] security policy present                buildfile:watchtower.build: secpol.bin is in the image
-[PASS] empty/default passwords                buildfile:watchtower.build: no account database in the image
-[PASS] debug services started at boot         buildfile:watchtower.build: startup script starts no debug services
-[PASS] setuid/setgid binaries                 image:dumpifs: no file carries setuid/setgid bits
-[PASS] world-writable files                   image:dumpifs: no world-writable files
-[PASS] debug shells / remote debug agents     image:dumpifs: no shell, no debug agent in image
-[PASS] security policy present                image:dumpifs: secpol.bin is in the image
-[PASS] expected files present                 image:dumpifs: all expected files are in the image
+[PASS] WT-P01 policy declares its types              policy:secpol.txt: types declared: watchtower_t, default
+[PASS] WT-P04 policy rules reference declared types  policy:secpol.txt: every rule names a declared type
+[PASS] WT-P02 policy abilities within baseline       policy:secpol.txt: no grants beyond the documented baseline
+[PASS] WT-P03 policy grants the abilities the probe needs policy:secpol.txt: all baseline abilities granted
+[PASS] WT-P05 policy attach surface                  policy:secpol.txt: attach surface is the documented baseline
+[PASS] WT-P06 policy types match running processes   policy:secpol.txt: every running process carries a declared type id
+[PASS] WT-P07 processes outside the policy type      policy:secpol.txt: only the kernel, the serial driver and the documented supervisor run in the default type

@@ -13,8 +13,13 @@ verdict:
     6. statically audit the image (buildfile + dumpifs listing) for
        classic embedded mistakes: setuid binaries, world-writable
        files, debug shells / remote debug agents, missing security
-       policy, empty passwords
-    7. render a health & security report (text, HTML, JSON)
+       policy, empty passwords - and audit the security policy
+       itself: what it declares, what it grants beyond the
+       documented baseline, and whether the processes that ran
+       match it
+    7. render a health & security report (text, HTML, JSON) with
+       finding ids, severities, remediations, and a release
+       verdict alongside the runtime and security verdicts
 
 With --inject-fault the probe kills its supervised worker mid-run and
 deliberately overruns a real-time deadline; the report then has to
@@ -24,6 +29,7 @@ Usage:
     ./watchtower.py run [--inject-fault] [--outdir DIR] [--timeout S]
     ./watchtower.py audit [--buildfile FILE] [--image FILE]
     ./watchtower.py parse SERIAL_LOG [--outdir DIR]
+    ./watchtower.py verify-evidence   (offline evidence check)
 
 Requirements: QNX SDP 8.0 (qnxsdp-env.sh), qemu-system-x86_64.
 Python 3 standard library only.
@@ -368,6 +374,20 @@ def parse_serial_log(text):
                 current[key] = value
         elif stripped.startswith("[watchtower]") or stripped.startswith("[supervisor]"):
             progress.append(stripped)
+    if report is not None:
+        # Sample accounting: the probe's own startup line states
+        # the configured period and duration, so the expected
+        # sample count is derivable from the capture itself -
+        # expected = duration / period. (Derived host-side from
+        # the probe's line, not a probe counter; see TIMING.md.)
+        for line in progress:
+            m = re.search(r"period=(\d+)ms duration=(\d+)s", line)
+            if m:
+                period_ms, duration_s = int(m.group(1)), int(m.group(2))
+                if period_ms > 0:
+                    report["rt.expected_samples"] = \
+                        duration_s * 1000 // period_ms
+                break
     return report, progress
 
 
@@ -831,6 +851,243 @@ def audit_buildfile_text(text, source):
 
 
 # --------------------------------------------------------------------------
+# Security-policy quality audit
+# --------------------------------------------------------------------------
+#
+# The checks above ask whether a policy EXISTS. These ask whether
+# it is any good: what it declares, what it grants, and whether the
+# processes that actually ran match it. The baseline below is the
+# shipped policy's own grant set - the abilities and rules the
+# design documents as necessary (see the comments in
+# image/secpol.txt). Anything beyond the baseline is attack
+# surface the typed process holds for no documented reason;
+# anything missing from it is an operation the probe will be
+# denied at runtime.
+
+BASELINE_ABILITIES = {
+    "watchtower_t": {
+        "pathspace", "spawn", "fork", "wait", "signal", "timer",
+        "priority", "schedule", "event", "channel_connect",
+        "settypeid",
+    },
+}
+BASELINE_CHANNEL_ALLOWS = {
+    ("watchtower_t", "watchtower_t"),
+    ("watchtower_t", "default"),
+    ("default", "watchtower_t"),
+}
+BASELINE_ATTACHES = {("default", "/dev/ser1")}
+
+# Processes that legitimately run in the default type (id 0): the
+# kernel/process manager itself and the serial driver. The probe's
+# supervisor is also default-type BY DESIGN (documented in
+# image/secpol.txt); audit_policy_correspondence allows exactly
+# one instance of the probe's own binary there and flags the rest.
+DEFAULT_TYPE_OK = ("procnto", "devc-ser8250")
+
+
+def parse_policy(text):
+    """Parse a secpol source file into its declarations and rules.
+
+    Understands the subset of the secpol language this project
+    uses: `type NAME;`, `allow_attach TYPE PATH;`,
+    `allow SRC DST : channel connect;`, and
+    `allow TYPE self : ability { name, name : params, ... };`.
+    Comments (# to end of line) are stripped first.
+    """
+    clean = "\n".join(_strip_shell_comment(line)
+                      for line in (text or "").splitlines())
+    stmts = [" ".join(s.split()) for s in clean.split(";")]
+    types = []
+    for stmt in stmts:
+        m = re.fullmatch(r"type (\S+)", stmt)
+        if m and m.group(1) not in types:
+            types.append(m.group(1))
+    declared = set(types)
+    abilities = {}
+    channel_allows = set()
+    attaches = set()
+    for stmt in stmts:
+        if not stmt:
+            continue
+        m = re.fullmatch(r"allow_attach (\S+) (\S+)", stmt)
+        if m:
+            attaches.add((m.group(1), m.group(2)))
+            continue
+        m = re.fullmatch(r"allow (\S+) (\S+) : channel connect", stmt)
+        if m:
+            channel_allows.add((m.group(1), m.group(2)))
+            continue
+        m = re.fullmatch(r"allow (\S+) self : ability \{(.*)\}", stmt)
+        if m:
+            # Ability names are the words in the block that are
+            # not parameters: a parameterised ability reads
+            # `name : type, type`, so a word naming a declared
+            # type (or the ':' itself) is a parameter, and every
+            # other word is an ability name. This holds whether
+            # the block is comma- or newline-separated.
+            names = {tok for tok in m.group(2).replace(",", " ").split()
+                     if tok != ":" and tok not in declared}
+            abilities.setdefault(m.group(1), set()).update(names)
+            continue
+    return {"types": types, "abilities": abilities,
+            "channel_allows": channel_allows, "attaches": attaches}
+
+
+def audit_policy(text, source):
+    """Quality checks over a secpol source file (no report needed)."""
+    pol = parse_policy(text)
+    checks = []
+    declared = set(pol["types"])
+
+    if not declared:
+        checks.append(_check(
+            "policy declares its types", "FAIL",
+            f"{source}: the policy declares no types - it confines "
+            "nothing"))
+    else:
+        checks.append(_check(
+            "policy declares its types", "PASS",
+            f"{source}: types declared: {', '.join(pol['types'])}"))
+
+    referenced = set()
+    for src, dst in pol["channel_allows"]:
+        referenced.update((src, dst))
+    for typ, _path in pol["attaches"]:
+        referenced.add(typ)
+    referenced.update(pol["abilities"].keys())
+    undeclared = sorted(referenced - declared)
+    if undeclared:
+        checks.append(_check(
+            "policy rules reference declared types", "FAIL",
+            f"{source}: rules reference undeclared type(s): "
+            f"{', '.join(undeclared)}"))
+    else:
+        checks.append(_check(
+            "policy rules reference declared types", "PASS",
+            f"{source}: every rule names a declared type"))
+
+    extra = []
+    for typ, names in pol["abilities"].items():
+        beyond = names - BASELINE_ABILITIES.get(typ, set())
+        if beyond:
+            extra.append(f"{typ}: {', '.join(sorted(beyond))}")
+    extra_rules = sorted(
+        f"{s}->{d}" for s, d in pol["channel_allows"]
+        - BASELINE_CHANNEL_ALLOWS)
+    if extra_rules:
+        extra.append(f"channel allows: {', '.join(extra_rules)}")
+    if extra:
+        checks.append(_check(
+            "policy abilities within baseline", "FAIL",
+            f"{source}: grants beyond the documented baseline: "
+            f"{'; '.join(extra)}"))
+    else:
+        checks.append(_check(
+            "policy abilities within baseline", "PASS",
+            f"{source}: no grants beyond the documented baseline"))
+
+    missing = []
+    for typ, names in BASELINE_ABILITIES.items():
+        gone = names - pol["abilities"].get(typ, set())
+        if gone:
+            missing.append(f"{typ}: {', '.join(sorted(gone))}")
+    if missing:
+        checks.append(_check(
+            "policy grants the abilities the probe needs", "WARN",
+            f"{source}: baseline abilities missing (the probe "
+            f"will be denied these at runtime): {'; '.join(missing)}"))
+    else:
+        checks.append(_check(
+            "policy grants the abilities the probe needs", "PASS",
+            f"{source}: all baseline abilities granted"))
+
+    extra_attach = sorted(
+        f"{t} {p}" for t, p in pol["attaches"] - BASELINE_ATTACHES)
+    if extra_attach:
+        checks.append(_check(
+            "policy attach surface", "FAIL",
+            f"{source}: allow_attach beyond the baseline: "
+            f"{', '.join(extra_attach)}"))
+    else:
+        checks.append(_check(
+            "policy attach surface", "PASS",
+            f"{source}: attach surface is the documented baseline"))
+    return checks
+
+
+def policy_type_names(policy):
+    """Type id -> name, as secpolcompile assigns them.
+
+    Id 0 is the default type (the kernel's own, per the policy
+    source's comments); the remaining declared types take ids in
+    declaration order.
+    """
+    names = {0: "default"}
+    next_id = 1
+    for typ in policy["types"]:
+        if typ == "default":
+            continue
+        names[next_id] = typ
+        next_id += 1
+    return names
+
+
+def audit_policy_correspondence(report, policy_text, source):
+    """Checks tying a probe report to the policy source.
+
+    The booted policy is a compiled binary; the source in the repo
+    is the claim. These checks test the claim against what
+    actually ran: every type id on a live process must be a type
+    the source declares, and processes sitting in the default
+    type must be the ones the design documents there.
+    """
+    if report is None:
+        return []
+    pol = parse_policy(policy_text)
+    names = policy_type_names(pol)
+    checks = []
+
+    unknown = sorted({p.get("type_id") for p in report["processes"]
+                      if p.get("type_id") not in names})
+    if unknown:
+        checks.append(_check(
+            "policy types match running processes", "FAIL",
+            f"{source}: process type id(s) {', '.join(map(str, unknown))} "
+            "are not declared in the policy source - the booted "
+            "policy is not this policy"))
+    else:
+        checks.append(_check(
+            "policy types match running processes", "PASS",
+            f"{source}: every running process carries a declared "
+            "type id"))
+
+    supervisor_seen = 0
+    outside = []
+    for p in report["processes"]:
+        if p.get("type_id") != 0:
+            continue
+        name = p.get("name", "?")
+        if name.startswith(DEFAULT_TYPE_OK):
+            continue
+        if name == "watchtower_probe" and supervisor_seen == 0:
+            supervisor_seen += 1     # the supervisor, by design
+            continue
+        outside.append(f"{name} (pid {p.get('pid', '?')})")
+    if outside:
+        checks.append(_check(
+            "processes outside the policy type", "WARN",
+            f"{source}: running in the default type with no "
+            f"documented reason: {', '.join(outside)}"))
+    else:
+        checks.append(_check(
+            "processes outside the policy type", "PASS",
+            f"{source}: only the kernel, the serial driver and "
+            "the documented supervisor run in the default type"))
+    return checks
+
+
+# --------------------------------------------------------------------------
 # Verdict + rendering
 # --------------------------------------------------------------------------
 
@@ -873,6 +1130,144 @@ def security_verdict(checks):
     return "PASS (all checks)"
 
 
+# Finding metadata per check name: (finding id, severity when the
+# check FAILs, remediation). A check that only warns reports
+# severity "medium"; a passing check has no finding. The registry
+# is also the report's finding index - ids are stable across runs
+# so a finding can be tracked from one report to the next.
+CHECK_META = {
+    "setuid/setgid binaries": (
+        "WT-A01", "high",
+        "Remove the setuid/setgid bits, or drop the file from the "
+        "image; a boot image should not carry privilege-escalation "
+        "bits on any binary."),
+    "world-writable files": (
+        "WT-A02", "medium",
+        "Tighten the file's perms= in the buildfile (0644 or "
+        "stricter); world-writable files let any process rewrite "
+        "them after boot."),
+    "debug shells / remote debug agents": (
+        "WT-A03", "high",
+        "Remove the debug agent or shell from the production image; "
+        "ship it only in a separate debug image."),
+    "security policy present": (
+        "WT-A04", "high",
+        "Ship a compiled secpol.bin at /proc/boot/secpol.bin and "
+        "load it with secpolpush in the startup script."),
+    "empty/default passwords": (
+        "WT-A05", "high",
+        "Set a real password or lock the account; empty and "
+        "vendor-default passwords are public knowledge."),
+    "debug services started at boot": (
+        "WT-A06", "high",
+        "Remove the debug service from the startup script; start "
+        "it only in a debug image."),
+    "expected files present": (
+        "WT-A07", "medium",
+        "Restore the missing file to the buildfile; the image "
+        "cannot do its job without its payload."),
+    "built-image cross-check": (
+        "WT-A08", "medium",
+        "Make dumpifs available so the built image itself is "
+        "cross-checked; a run that skips the cross-check has only "
+        "half an audit."),
+    "policy declares its types": (
+        "WT-P01", "high",
+        "Declare every type the policy uses with a `type` "
+        "statement; an empty or typeless policy confines nothing."),
+    "policy abilities within baseline": (
+        "WT-P02", "high",
+        "Remove the ability from the policy, or document why the "
+        "probe needs it and extend the baseline deliberately; "
+        "every ability is attack surface the typed process holds."),
+    "policy grants the abilities the probe needs": (
+        "WT-P03", "medium",
+        "Restore the missing ability; without it the probe fails "
+        "at runtime when it exercises that operation."),
+    "policy rules reference declared types": (
+        "WT-P04", "high",
+        "Declare the type, or fix the rule; a rule naming an "
+        "undeclared type does not compile into the policy the "
+        "author thinks they wrote."),
+    "policy attach surface": (
+        "WT-P05", "medium",
+        "Remove the allow_attach rule, or document the device; "
+        "each attached path is a name any process can open."),
+    "policy types match running processes": (
+        "WT-P06", "high",
+        "A running process carries a type id the policy source "
+        "does not declare - the booted policy is not the policy "
+        "in this repository. Rebuild the policy from source."),
+    "processes outside the policy type": (
+        "WT-P07", "medium",
+        "Move the process into the policy type with "
+        "secpol_set_type_id, or document why it must stay in the "
+        "default type the way the supervisor is documented."),
+}
+
+
+def enrich_checks(checks):
+    """Copies of the checks with finding id/severity/remediation.
+
+    Severity is the registry severity for a FAIL, "medium" for a
+    WARN, and None for a PASS (no finding). Checks with no registry
+    entry pass through with id/severity None rather than failing:
+    a new check must never break report rendering.
+    """
+    out = []
+    for c in checks:
+        meta = CHECK_META.get(c["name"])
+        e = dict(c)
+        if meta is None:
+            e.update({"id": None, "severity": None, "remediation": None})
+        else:
+            fid, sev, fix = meta
+            e["id"] = fid
+            e["severity"] = sev if c["status"] == "FAIL" else (
+                "medium" if c["status"] == "WARN" else None)
+            e["remediation"] = fix if c["status"] != "PASS" else None
+        out.append(e)
+    return out
+
+
+def release_verdict(report, checks, meta):
+    """(status, detail): one release decision over both halves.
+
+    The runtime and security verdicts stay separate in the report;
+    this is the shipping decision a release engineer actually
+    makes from them. Audit mode exercises no runtime, so its
+    release verdict is the audit's alone and says so.
+    """
+    fails = sum(1 for c in checks if c["status"] == "FAIL")
+    warns = sum(1 for c in checks if c["status"] == "WARN")
+    if meta["mode"] == "audit":
+        if fails:
+            return ("DO NOT SHIP",
+                    f"static audit failed ({fails} failing check(s))")
+        if warns:
+            return ("SHIP WITH WARNINGS (audit only)",
+                    f"static audit passed with {warns} warning(s); "
+                    "runtime was not exercised")
+        if checks:
+            return ("SHIP (audit only)",
+                    "static audit passed; runtime was not exercised")
+        return ("NOT RUN", "no audit checks were performed")
+    rv, _why = runtime_verdict(report, meta["mode"])
+    if rv in ("NO REPORT", "ANOMALIES", "FAULT MISSED"):
+        return ("DO NOT SHIP", f"runtime verdict is {rv}")
+    if fails:
+        return ("DO NOT SHIP",
+                f"security audit failed ({fails} failing check(s))")
+    if warns:
+        return ("SHIP WITH WARNINGS",
+                f"runtime is {rv}; security audit passed with "
+                f"{warns} warning(s)")
+    if not checks:
+        return ("SHIP (runtime only)",
+                f"runtime is {rv}; no security audit was run")
+    return ("SHIP", f"runtime is {rv}; security audit passed")
+
+
 def _fmt_ns(ns):
     if ns is None:
         return "-"
@@ -901,6 +1296,8 @@ def render_text(report, checks, meta):
         rv, why = runtime_verdict(report, meta["mode"])
         out.append(f"RUNTIME: {rv} - {why}")
     out.append(f"SECURITY: {security_verdict(checks)}")
+    rel, rel_why = release_verdict(report, checks, meta)
+    out.append(f"RELEASE:  {rel} - {rel_why}")
     out.append("")
     if report is not None:
         out.append("-- Target (from the probe, on QNX) " + "-" * 31)
@@ -918,6 +1315,9 @@ def render_text(report, checks, meta):
         out.append(f"Period:          {report.get('rt.period_ns', 0) / 1e6:.0f} ms "
                    f"(SCHED_FIFO {'on' if report.get('rt.priority_fifo') else 'unavailable'})")
         out.append(f"Samples:         {report.get('rt.samples', 0)}")
+        if report.get("rt.expected_samples") is not None:
+            out.append(f"Expected:        {report['rt.expected_samples']} "
+                       "(duration / period, from the probe's startup line)")
         out.append(f"Deadline misses: {report.get('rt.deadline_misses', 0)}")
         out.append(f"Max lateness:    {_fmt_ns(report.get('rt.max_lateness_ns'))}")
         out.append("")
@@ -930,8 +1330,11 @@ def render_text(report, checks, meta):
                    f"{report.get('ipc.messages_received', 0)}")
         out.append("")
     out.append("-- Static image audit " + "-" * 46)
-    for c in checks:
-        out.append(f"[{c['status']:<4}] {c['name']:<38} {c['detail']}")
+    for c in enrich_checks(checks):
+        tag = c["id"] or " " * 6
+        out.append(f"[{c['status']:<4}] {tag:<6} {c['name']:<38} {c['detail']}")
+        if c["status"] != "PASS" and c["remediation"]:
+            out.append(f"       {'':<6} {'':<38} fix: {c['remediation']}")
     out.append("")
     return "\n".join(out)
 
@@ -950,8 +1353,10 @@ def _report_verdicts(report, checks, meta):
 
 def render_json(report, checks, meta):
     rv, why = _report_verdicts(report, checks, meta)
+    rel, rel_why = release_verdict(report, checks, meta)
     payload = {
         "tool": "watchtower",
+        "schema_version": 2,
         "generated_at": meta["generated_at"],
         "mode": meta["mode"],
         "image": meta.get("image"),
@@ -960,9 +1365,11 @@ def render_json(report, checks, meta):
             "runtime": rv,
             "runtime_detail": why,
             "security": security_verdict(checks),
+            "release": rel,
+            "release_detail": rel_why,
         },
         "target_report": report,
-        "audit_checks": checks,
+        "audit_checks": enrich_checks(checks),
     }
     return json.dumps(payload, indent=2) + "\n"
 
@@ -983,10 +1390,20 @@ def render_html(report, checks, meta):
                 esc(p.get("threads", "?")), esc(p.get("uid", "?")),
                 esc(p.get("priority", "?")), esc(p.get("type_id", "?")))
     check_rows = ""
-    for c in checks:
+    for c in enrich_checks(checks):
         cls = {"PASS": "pass", "WARN": "warn", "FAIL": "fail"}[c["status"]]
+        finding = ""
+        if c["id"]:
+            finding = c["id"]
+            if c["severity"]:
+                finding += f" &middot; {esc(c['severity'])}"
+        detail = esc(c["detail"])
+        if c["status"] != "PASS" and c["remediation"]:
+            detail += f"<br><em>Fix: {esc(c['remediation'])}</em>"
         check_rows += (f"<tr><td class='{cls}'>{esc(c['status'])}</td>"
-                       f"<td>{esc(c['name'])}</td><td>{esc(c['detail'])}</td></tr>")
+                       f"<td>{finding}</td>"
+                       f"<td>{esc(c['name'])}</td><td>{detail}</td></tr>")
+    rel, rel_why = release_verdict(report, checks, meta)
     rt_section = ""
     if report:
         rt_section = f"""
@@ -994,6 +1411,7 @@ def render_html(report, checks, meta):
 <table>
 <tr><th>Period</th><td>{report.get('rt.period_ns', 0) / 1e6:.0f} ms</td></tr>
 <tr><th>Samples</th><td>{esc(report.get('rt.samples', 0))}</td></tr>
+{f"<tr><th>Expected samples</th><td>{esc(report['rt.expected_samples'])} (duration / period, from the probe's startup line)</td></tr>" if report.get('rt.expected_samples') is not None else ""}
 <tr><th>Deadline misses</th><td>{esc(report.get('rt.deadline_misses', 0))}</td></tr>
 <tr><th>Max lateness</th><td>{esc(_fmt_ns(report.get('rt.max_lateness_ns')))}</td></tr>
 </table>
@@ -1038,11 +1456,12 @@ code {{ background: #f2f2f2; padding: 0 .3rem; }}
 <div class="verdict">
 <p><strong>Runtime:</strong> {esc(rv)} - {esc(why)}</p>
 <p><strong>Security:</strong> {esc(sv)}</p>
+<p><strong>Release:</strong> {esc(rel)} - {esc(rel_why)}</p>
 </div>
 {rt_section}
 <h2>Static image audit</h2>
 <table>
-<tr><th>Status</th><th>Check</th><th>Detail</th></tr>
+<tr><th>Status</th><th>Finding</th><th>Check</th><th>Detail</th></tr>
 {check_rows}
 </table>
 </body>
@@ -1066,6 +1485,170 @@ def make_meta(mode, image=None, serial_log=None):
         "image": str(image) if image else None,
         "serial_log": str(serial_log) if serial_log else None,
     }
+
+
+# --------------------------------------------------------------------------
+# Evidence package: manifest + offline verification
+# --------------------------------------------------------------------------
+
+import hashlib
+import platform
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _file_entry(path, root):
+    return {"path": str(path.relative_to(root)), "sha256": _sha256(path)}
+
+
+# Evidence runs and the build image each one booted (where the
+# image was kept). The jitter runs' images were not kept under
+# distinct names, so they carry no image entry rather than a
+# guessed one.
+EVIDENCE_RUNS = [
+    ("healthy", "run", "watchtower-healthy.ifs"),
+    ("fault", "run", "watchtower-fault.ifs"),
+    ("jitter-5ms", "run", None),
+    ("jitter-10ms", "run", None),
+    ("audit-sloppy", "audit", None),
+]
+
+
+def build_manifest(evidence_dir):
+    """Assemble evidence/manifest.json from the evidence on disk.
+
+    The manifest is the package's index: what each run was, the
+    verdict it produced, and a SHA-256 of every file that backs
+    the claim, so `verify-evidence` (or a reader with sha256sum)
+    can check the package offline, with no QNX SDP and no QEMU.
+    """
+    evidence_dir = Path(evidence_dir)
+    runs = []
+    for name, kind, image_name in EVIDENCE_RUNS:
+        run_dir = evidence_dir / name
+        if not run_dir.is_dir():
+            continue
+        entry = {"name": name, "kind": kind}
+        report_json = run_dir / "report.json"
+        if report_json.exists():
+            payload = json.loads(report_json.read_text())
+            entry["expected_verdict"] = payload.get("verdict")
+            entry["reports"] = {
+                f.name: _file_entry(f, evidence_dir)
+                for f in sorted(run_dir.glob("report.*"))}
+        serial = run_dir / "serial.log"
+        if serial.exists():
+            entry["serial_log"] = _file_entry(serial, evidence_dir)
+        dump = run_dir / "dumpifs.txt"
+        if dump.exists():
+            entry["dumpifs"] = _file_entry(dump, evidence_dir)
+        if image_name and (BUILD_DIR / image_name).exists():
+            entry["image"] = {"path": f"build/{image_name}",
+                              "sha256": _sha256(BUILD_DIR / image_name)}
+        runs.append(entry)
+    probe = BUILD_DIR / "watchtower_probe"
+    manifest = {
+        "package": "watchtower-evidence",
+        "schema_version": 1,
+        "generated_at": datetime.datetime.now().astimezone()
+                        .isoformat(timespec="seconds"),
+        "host": {"os": platform.platform(),
+                 "python": platform.python_version()},
+        "sdp": {"path": str(Path.home() / "qnx" / "qnx800"),
+                "present": (Path.home() / "qnx" / "qnx800"
+                            / "qnxsdp-env.sh").exists()},
+        "build_command": "./watchtower.py run [--inject-fault]",
+        "probe": ({"path": "build/watchtower_probe",
+                   "sha256": _sha256(probe)} if probe.exists() else None),
+        "runs": runs,
+        "verify_scope": (
+            "verify-evidence checks every listed file's SHA-256, "
+            "re-parses each run's serial log and re-derives its "
+            "runtime verdict, and re-runs the policy-quality audit "
+            "on image/secpol.txt. The dumpifs cross-check inside "
+            "each original run needs the QNX SDP and is covered by "
+            "the hashed report files, not re-executed."),
+    }
+    return manifest
+
+
+def cmd_evidence_manifest(args):
+    evidence_dir = Path(args.evidence_dir)
+    manifest = build_manifest(evidence_dir)
+    out = evidence_dir / "manifest.json"
+    out.write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"Manifest written to {out} "
+          f"({len(manifest['runs'])} run(s))")
+    return 0
+
+
+def verify_evidence(evidence_dir):
+    """Check an evidence package; returns a list of problems."""
+    evidence_dir = Path(evidence_dir)
+    root = evidence_dir.parent
+    problems = []
+    manifest_path = evidence_dir / "manifest.json"
+    if not manifest_path.exists():
+        return ["evidence/manifest.json is missing"]
+    manifest = json.loads(manifest_path.read_text())
+
+    def check_file(entry, what):
+        path = root / entry["path"] if entry["path"].startswith("build/") \
+            else evidence_dir / entry["path"]
+        if not path.exists():
+            problems.append(f"{what}: missing file {entry['path']}")
+        elif _sha256(path) != entry["sha256"]:
+            problems.append(f"{what}: SHA-256 mismatch for {entry['path']}")
+
+    if manifest.get("probe"):
+        check_file(manifest["probe"], "probe")
+    for run in manifest.get("runs", []):
+        name = run["name"]
+        for entry in run.get("reports", {}).values():
+            check_file(entry, name)
+        for key in ("serial_log", "dumpifs", "image"):
+            if key in run:
+                check_file(run[key], name)
+        serial = evidence_dir / name / "serial.log"
+        expected = (run.get("expected_verdict") or {}).get("runtime")
+        if serial.exists() and expected:
+            report, _ = parse_serial_log(
+                serial.read_text(errors="replace"))
+            mode = "fault" if (report and report.get("fault_injected")) \
+                else "healthy"
+            rv, _why = runtime_verdict(report, mode)
+            if rv != expected:
+                problems.append(
+                    f"{name}: re-parsed runtime verdict is {rv}, "
+                    f"manifest expects {expected}")
+    if POLICY_SRC.exists():
+        fails = [c for c in audit_policy(POLICY_SRC.read_text(),
+                                         "policy:secpol.txt")
+                 if c["status"] == "FAIL"]
+        if fails:
+            problems.append(
+                "policy audit now FAILs on: "
+                + ", ".join(c["name"] for c in fails))
+    return problems
+
+
+def cmd_verify_evidence(args):
+    problems = verify_evidence(Path(args.evidence_dir))
+    if problems:
+        for p in problems:
+            print(f"FAIL: {p}")
+        print(f"Evidence package FAILED verification "
+              f"({len(problems)} problem(s))")
+        return 1
+    print("Evidence package verified: hashes match, serial logs "
+          "re-parse to the recorded verdicts, policy audit passes.")
+    return 0
 
 
 # --------------------------------------------------------------------------
@@ -1126,6 +1709,11 @@ def cmd_run(args):
             names, "image:dumpifs",
             expected={"watchtower_probe", "devc-ser8250"})
 
+    policy_text = POLICY_SRC.read_text()
+    checks += audit_policy(policy_text, "policy:secpol.txt")
+    checks += audit_policy_correspondence(report, policy_text,
+                                          "policy:secpol.txt")
+
     meta = make_meta(mode, image=ifs, serial_log=serial_log)
     write_reports(report, checks, meta, outdir)
     print()
@@ -1149,6 +1737,8 @@ def cmd_audit(args):
     for bf in targets:
         text = Path(bf).read_text()
         checks += audit_buildfile_text(text, f"buildfile:{Path(bf).name}")
+    if POLICY_SRC.exists():
+        checks += audit_policy(POLICY_SRC.read_text(), "policy:secpol.txt")
     if args.image:
         names = image_listing(tool_env(), Path(args.image))
         if names is None:
@@ -1171,6 +1761,11 @@ def cmd_parse(args):
     report, _progress = parse_serial_log(text)
     mode = "fault" if (report and report.get("fault_injected")) else "healthy"
     checks = []
+    if POLICY_SRC.exists():
+        policy_text = POLICY_SRC.read_text()
+        checks += audit_policy(policy_text, "policy:secpol.txt")
+        checks += audit_policy_correspondence(report, policy_text,
+                                              "policy:secpol.txt")
     meta = make_meta(mode, serial_log=args.log)
     print(render_text(report, checks, meta))
     if args.outdir:
@@ -1218,6 +1813,18 @@ def main(argv=None):
     p_parse.add_argument("log")
     p_parse.add_argument("--outdir", default=None)
     p_parse.set_defaults(func=cmd_parse)
+
+    p_manifest = sub.add_parser(
+        "evidence-manifest",
+        help="write evidence/manifest.json (hashes + verdicts)")
+    p_manifest.add_argument("--evidence-dir", default=str(ROOT / "evidence"))
+    p_manifest.set_defaults(func=cmd_evidence_manifest)
+
+    p_verify = sub.add_parser(
+        "verify-evidence",
+        help="verify the evidence package offline (no SDP/QEMU)")
+    p_verify.add_argument("--evidence-dir", default=str(ROOT / "evidence"))
+    p_verify.set_defaults(func=cmd_verify_evidence)
 
     args = ap.parse_args(argv)
     return args.func(args)

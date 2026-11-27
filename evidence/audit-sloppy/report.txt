@@ -1,20 +1,28 @@
 ====================================================================
 WATCHTOWER - QNX HEALTH & SECURITY AUDIT
 ====================================================================
-Generated:  2026-11-19T18:01:59+00:00
+Generated:  2026-11-27T09:57:42-06:00
 Mode:       audit
 
 RUNTIME: not run (static audit only)
-SECURITY: FAIL (10 failing check(s), 0 warning(s))
+SECURITY: FAIL (6 failing check(s), 0 warning(s))
+RELEASE:  DO NOT SHIP - static audit failed (6 failing check(s))
 
 -- Static image audit ----------------------------------------------
-[FAIL] setuid/setgid binaries                 buildfile:sloppy.build: setuid/setgid bits on: ksh
-[FAIL] world-writable files                   buildfile:sloppy.build: world-writable: app.conf
-[FAIL] debug shells / remote debug agents     buildfile:sloppy.build: remote debug agent in image: qconn; interactive shell also present: ksh, sh
-[FAIL] security policy present                buildfile:sloppy.build: no secpol.bin in the image - the kernel runs with no security policy
-[FAIL] empty/default passwords                buildfile:sloppy.build: empty password for: passwd:root
-[FAIL] debug services started at boot         buildfile:sloppy.build: startup script launches: qconn
-[FAIL] setuid/setgid binaries                 image:watchtower-sloppy.ifs: setuid/setgid bits on: proc/boot/ksh
-[FAIL] world-writable files                   image:watchtower-sloppy.ifs: world-writable: proc/boot/app.conf
-[FAIL] debug shells / remote debug agents     image:watchtower-sloppy.ifs: remote debug agent in image: qconn
-[FAIL] security policy present                image:watchtower-sloppy.ifs: no secpol.bin in the image
+[FAIL] WT-A01 setuid/setgid binaries                 buildfile:sloppy.build: setuid/setgid bits on: ksh
+                                                     fix: Remove the setuid/setgid bits, or drop the file from the image; a boot image should not carry privilege-escalation bits on any binary.
+[FAIL] WT-A02 world-writable files                   buildfile:sloppy.build: world-writable: app.conf
+                                                     fix: Tighten the file's perms= in the buildfile (0644 or stricter); world-writable files let any process rewrite them after boot.
+[FAIL] WT-A03 debug shells / remote debug agents     buildfile:sloppy.build: remote debug agent in image: qconn; interactive shell also present: ksh, sh
+                                                     fix: Remove the debug agent or shell from the production image; ship it only in a separate debug image.
+[FAIL] WT-A04 security policy present                buildfile:sloppy.build: no secpol.bin in the image - the kernel runs with no security policy
+                                                     fix: Ship a compiled secpol.bin at /proc/boot/secpol.bin and load it with secpolpush in the startup script.
+[FAIL] WT-A05 empty/default passwords                buildfile:sloppy.build: empty password for: passwd:root
+                                                     fix: Set a real password or lock the account; empty and vendor-default passwords are public knowledge.
+[FAIL] WT-A06 debug services started at boot         buildfile:sloppy.build: startup script launches: qconn
+                                                     fix: Remove the debug service from the startup script; start it only in a debug image.
+[PASS] WT-P01 policy declares its types              policy:secpol.txt: types declared: watchtower_t, default
+[PASS] WT-P04 policy rules reference declared types  policy:secpol.txt: every rule names a declared type
+[PASS] WT-P02 policy abilities within baseline       policy:secpol.txt: no grants beyond the documented baseline
+[PASS] WT-P03 policy grants the abilities the probe needs policy:secpol.txt: all baseline abilities granted
+[PASS] WT-P05 policy attach surface                  policy:secpol.txt: attach surface is the documented baseline

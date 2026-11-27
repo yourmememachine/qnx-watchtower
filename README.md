@@ -111,10 +111,14 @@ cd watchtower
 # and the sloppy fixture is supposed to FAIL - that is its job).
 ./watchtower.py audit
 
-# Re-render reports from a captured serial log (runtime side only;
-# the security section of a parsed report reads NOT RUN, because
-# parse performs no audit).
+# Re-render reports from a captured serial log. Parse also runs
+# the policy-quality audit and the policy<->process correspondence
+# checks against the log; the buildfile/listing checks need a run.
 ./watchtower.py parse evidence/healthy/serial.log --outdir /tmp/reparsed
+
+# Verify the shipped evidence package offline (hashes, re-parsed
+# verdicts, policy audit) - no SDP or QEMU needed.
+./watchtower.py verify-evidence
 ```
 
 Each `run` writes `serial.log`, `report.txt`, `report.html` and
@@ -130,12 +134,16 @@ default 240 — generous because emulation without KVM is slow).
 ### Tests
 
 Host-side logic (serial parser, buildfile parser, audit checks,
-verdicts, rendering) is covered by unit tests that need neither the
-SDP nor QEMU:
+policy-quality checks, verdicts, rendering, evidence verifier)
+is covered by unit tests that need neither the SDP nor QEMU:
 
 ```sh
-python3 -m unittest discover -s tests -v    # 53 tests
+python3 -m unittest discover -s tests -v    # 79 tests
 ```
+
+The same suite runs in GitHub Actions on every push, together
+with `verify-evidence`, so the parts of this project that do not
+need the SDP are reproducible from a clean clone anywhere.
 
 ## Static audit checks
 
@@ -152,6 +160,43 @@ image — and cross-checks the built image's `dumpifs -v` listing
 | security policy present | `secpol.bin` missing from the image, present only as a link or empty file, or never pushed by the startup script |
 | empty/default passwords | a `passwd`/`shadow` entry with an empty or well-known default password, inline or in a host file |
 | debug services started at boot | the startup script (inline or a host file) launching any of the debug agents, in any quoting or punctuation form |
+
+### Policy-quality checks
+
+Presence is not quality: a policy can sit in the image and still
+grant far more than the design needs, or fail to match what
+actually ran. A second family of checks parses the policy source
+(`image/secpol.txt`) and, when a probe report is available, ties
+it to the running processes:
+
+| Check | What it catches |
+|---|---|
+| policy declares its types | a policy with no `type` declarations confines nothing |
+| policy rules reference declared types | an `allow`/`allow_attach` naming a type that was never declared |
+| policy abilities within baseline | abilities or channel rules beyond the documented baseline grant set — attack surface with no documented reason |
+| policy grants the abilities the probe needs | a baseline ability missing from the policy (WARN: the probe will be denied it at runtime) |
+| policy attach surface | `allow_attach` paths beyond the one documented device |
+| policy types match running processes | a live process carrying a type id the policy source does not declare — the booted policy is not this policy |
+| processes outside the policy type | a process in the default type with no documented reason (the kernel, the serial driver and the supervisor are there by design, and are named as such) |
+
+The baseline is the shipped policy's own grant set, taken from
+the design comments in `image/secpol.txt`. The unit tests mutate
+that policy five ways (extra ability, missing ability, undeclared
+type, extra attach, empty policy) and assert the matching check
+fires.
+
+### The report is a release deliverable
+
+`report.json` is schema version 2. Every check carries a stable
+finding id (`WT-A01`…`WT-P07`), a severity and a remediation when
+it fails or warns, and the verdict block separates the **runtime**
+verdict, the **security** verdict, and one **release** decision
+(SHIP / SHIP WITH WARNINGS / DO NOT SHIP) computed from the two —
+so a report can be filed, diffed and acted on like any other
+release artefact. The timing numbers in it are defined in
+[TIMING.md](TIMING.md): how lateness is measured, what counts as
+a miss, how accumulated pulses are handled, and why QEMU numbers
+are not hardware numbers.
 
 ### The sloppy fixture
 
@@ -186,7 +231,10 @@ image/sloppy.build       intentionally misconfigured audit fixture
 image/secpol.txt         security policy source (secpolcompile -> secpol.bin)
 tests/test_watchtower.py host-side unit tests (no SDP/QEMU needed)
 tests/fixtures/          a real captured serial log from a fault run
-evidence/                captured serial logs + reports from real runs
+TIMING.md                how the real-time numbers are produced and bounded
+evidence/                captured serial logs + reports from real runs,
+                         indexed by manifest.json (SHA-256 of every file,
+                         checked by `watchtower.py verify-evidence`)
 LICENSE                  Apache License 2.0
 build/                   generated artifacts (gitignored)
 ```

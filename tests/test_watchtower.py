@@ -527,5 +527,253 @@ class TestCli(unittest.TestCase):
         self.assertIn("--inject-fault", text)
 
 
+SHIPPED_POLICY = (ROOT / "image" / "secpol.txt").read_text()
+
+
+def _by_name(checks):
+    return {c["name"]: c for c in checks}
+
+
+class TestPolicy(unittest.TestCase):
+    def test_shipped_policy_all_pass(self):
+        checks = wt.audit_policy(SHIPPED_POLICY, "policy:secpol.txt")
+        self.assertEqual(len(checks), 5)
+        for c in checks:
+            self.assertEqual(c["status"], "PASS", c)
+
+    def test_parse_parameterised_abilities(self):
+        pol = wt.parse_policy(SHIPPED_POLICY)
+        self.assertEqual(pol["types"], ["watchtower_t", "default"])
+        self.assertEqual(pol["abilities"]["watchtower_t"],
+                         wt.BASELINE_ABILITIES["watchtower_t"])
+
+    def test_extra_ability_fails(self):
+        text = SHIPPED_POLICY.replace("    fork\n", "    fork\n    run\n")
+        checks = _by_name(wt.audit_policy(text, "policy:mutated"))
+        c = checks["policy abilities within baseline"]
+        self.assertEqual(c["status"], "FAIL")
+        self.assertIn("run", c["detail"])
+
+    def test_missing_ability_warns(self):
+        text = SHIPPED_POLICY.replace("    signal\n", "")
+        checks = _by_name(wt.audit_policy(text, "policy:mutated"))
+        c = checks["policy grants the abilities the probe needs"]
+        self.assertEqual(c["status"], "WARN")
+        self.assertIn("signal", c["detail"])
+
+    def test_undeclared_type_rule_fails(self):
+        text = SHIPPED_POLICY + "\nallow ghost_t watchtower_t : channel connect;\n"
+        checks = _by_name(wt.audit_policy(text, "policy:mutated"))
+        c = checks["policy rules reference declared types"]
+        self.assertEqual(c["status"], "FAIL")
+        self.assertIn("ghost_t", c["detail"])
+
+    def test_empty_policy_fails(self):
+        checks = _by_name(wt.audit_policy("", "policy:empty"))
+        self.assertEqual(checks["policy declares its types"]["status"],
+                         "FAIL")
+
+    def test_extra_attach_fails(self):
+        text = SHIPPED_POLICY + "\nallow_attach default /dev/ser2;\n"
+        checks = _by_name(wt.audit_policy(text, "policy:mutated"))
+        c = checks["policy attach surface"]
+        self.assertEqual(c["status"], "FAIL")
+        self.assertIn("/dev/ser2", c["detail"])
+
+
+def _report(processes):
+    return {"processes": processes}
+
+
+def _proc(name, type_id, pid=1):
+    return {"pid": pid, "name": name, "threads": 1, "uid": 0,
+            "priority": 10, "type_id": type_id}
+
+
+class TestPolicyCorrespondence(unittest.TestCase):
+    def test_healthy_shape_all_pass(self):
+        rep = _report([
+            _proc("procnto-smp-instr", 0, 1),
+            _proc("devc-ser8250", 0, 4098),
+            _proc("watchtower_probe", 1, 4099),
+            _proc("watchtower_probe", 0, 4100),   # the supervisor
+            _proc("watchtower_probe", 1, 8197),
+        ])
+        checks = _by_name(wt.audit_policy_correspondence(
+            rep, SHIPPED_POLICY, "policy:secpol.txt"))
+        for c in checks.values():
+            self.assertEqual(c["status"], "PASS", c)
+
+    def test_unknown_type_id_fails(self):
+        rep = _report([_proc("watchtower_probe", 7, 4099)])
+        checks = _by_name(wt.audit_policy_correspondence(
+            rep, SHIPPED_POLICY, "policy:secpol.txt"))
+        self.assertEqual(
+            checks["policy types match running processes"]["status"],
+            "FAIL")
+
+    def test_undocumented_default_type_process_warns(self):
+        rep = _report([_proc("rogue", 0, 5000)])
+        checks = _by_name(wt.audit_policy_correspondence(
+            rep, SHIPPED_POLICY, "policy:secpol.txt"))
+        c = checks["processes outside the policy type"]
+        self.assertEqual(c["status"], "WARN")
+        self.assertIn("rogue", c["detail"])
+
+    def test_second_supervisor_warns(self):
+        rep = _report([
+            _proc("watchtower_probe", 0, 4100),
+            _proc("watchtower_probe", 0, 4200),
+        ])
+        checks = _by_name(wt.audit_policy_correspondence(
+            rep, SHIPPED_POLICY, "policy:secpol.txt"))
+        self.assertEqual(
+            checks["processes outside the policy type"]["status"],
+            "WARN")
+
+    def test_real_healthy_evidence_log(self):
+        text = (ROOT / "evidence" / "healthy" / "serial.log").read_text()
+        rep, _ = wt.parse_serial_log(text)
+        self.assertIsNotNone(rep)
+        checks = wt.audit_policy_correspondence(
+            rep, SHIPPED_POLICY, "policy:secpol.txt")
+        for c in checks:
+            self.assertEqual(c["status"], "PASS", c)
+
+
+class TestReleaseVerdict(unittest.TestCase):
+    def _meta(self, mode):
+        return {"mode": mode, "generated_at": "2026-01-01T00:00:00",
+                "image": None, "serial_log": None}
+
+    def _healthy(self):
+        rep, _ = wt.parse_serial_log(HEALTHY_BLOCK)
+        return rep
+
+    def test_ship(self):
+        checks = [{"name": "x", "status": "PASS", "detail": ""}]
+        status, _ = wt.release_verdict(self._healthy(), checks,
+                                       self._meta("healthy"))
+        self.assertEqual(status, "SHIP")
+
+    def test_security_fail_blocks(self):
+        checks = [{"name": "x", "status": "FAIL", "detail": ""}]
+        status, _ = wt.release_verdict(self._healthy(), checks,
+                                       self._meta("healthy"))
+        self.assertEqual(status, "DO NOT SHIP")
+
+    def test_warn_ships_with_warnings(self):
+        checks = [{"name": "x", "status": "WARN", "detail": ""}]
+        status, _ = wt.release_verdict(self._healthy(), checks,
+                                       self._meta("healthy"))
+        self.assertEqual(status, "SHIP WITH WARNINGS")
+
+    def test_audit_mode_is_labelled(self):
+        checks = [{"name": "x", "status": "PASS", "detail": ""}]
+        status, detail = wt.release_verdict(None, checks,
+                                            self._meta("audit"))
+        self.assertEqual(status, "SHIP (audit only)")
+        self.assertIn("runtime was not exercised", detail)
+
+    def test_audit_fail_blocks(self):
+        checks = [{"name": "x", "status": "FAIL", "detail": ""}]
+        status, _ = wt.release_verdict(None, checks, self._meta("audit"))
+        self.assertEqual(status, "DO NOT SHIP")
+
+
+class TestEnrichment(unittest.TestCase):
+    def test_fail_check_gets_finding(self):
+        checks = [{"name": "setuid/setgid binaries", "status": "FAIL",
+                   "detail": "d"}]
+        (e,) = wt.enrich_checks(checks)
+        self.assertEqual(e["id"], "WT-A01")
+        self.assertEqual(e["severity"], "high")
+        self.assertIn("setuid", e["remediation"])
+
+    def test_pass_check_has_no_severity(self):
+        checks = [{"name": "setuid/setgid binaries", "status": "PASS",
+                   "detail": "d"}]
+        (e,) = wt.enrich_checks(checks)
+        self.assertIsNone(e["severity"])
+        self.assertIsNone(e["remediation"])
+
+    def test_unknown_check_passes_through(self):
+        checks = [{"name": "brand new check", "status": "FAIL",
+                   "detail": "d"}]
+        (e,) = wt.enrich_checks(checks)
+        self.assertIsNone(e["id"])
+
+    def test_json_schema_v2(self):
+        rep, _ = wt.parse_serial_log(HEALTHY_BLOCK)
+        meta = {"mode": "healthy",
+                "generated_at": "2026-01-01T00:00:00",
+                "image": None, "serial_log": None}
+        payload = json.loads(wt.render_json(rep, [], meta))
+        self.assertEqual(payload["schema_version"], 2)
+        self.assertIn("release", payload["verdict"])
+
+
+class TestSampleAccounting(unittest.TestCase):
+    def test_expected_samples_derived_from_startup_line(self):
+        log = ("[watchtower] mode=healthy period=50ms duration=20s\n"
+               + HEALTHY_BLOCK)
+        rep, _ = wt.parse_serial_log(log)
+        self.assertEqual(rep["rt.expected_samples"], 400)
+
+    def test_no_startup_line_no_expected(self):
+        rep, _ = wt.parse_serial_log(HEALTHY_BLOCK)
+        self.assertNotIn("rt.expected_samples", rep)
+
+
+class TestEvidencePackage(unittest.TestCase):
+    def _package(self, td):
+        root = Path(td)
+        ev = root / "evidence"
+        run = ev / "healthy"
+        run.mkdir(parents=True)
+        (run / "serial.log").write_text(HEALTHY_BLOCK)
+        rep, _ = wt.parse_serial_log(HEALTHY_BLOCK)
+        meta = {"mode": "healthy",
+                "generated_at": "2026-01-01T00:00:00",
+                "image": None, "serial_log": None}
+        (run / "report.json").write_text(wt.render_json(rep, [], meta))
+        (run / "report.txt").write_text(wt.render_text(rep, [], meta))
+        manifest = {
+            "package": "watchtower-evidence", "schema_version": 1,
+            "probe": None,
+            "runs": [{
+                "name": "healthy", "kind": "run",
+                "expected_verdict": json.loads(
+                    (run / "report.json").read_text())["verdict"],
+                "reports": {
+                    f.name: wt._file_entry(f, ev)
+                    for f in sorted(run.glob("report.*"))},
+                "serial_log": wt._file_entry(run / "serial.log", ev),
+            }],
+        }
+        (ev / "manifest.json").write_text(json.dumps(manifest))
+        return ev
+
+    def test_verify_clean_package(self):
+        with tempfile.TemporaryDirectory() as td:
+            ev = self._package(td)
+            self.assertEqual(wt.verify_evidence(ev), [])
+
+    def test_verify_detects_tampered_log(self):
+        with tempfile.TemporaryDirectory() as td:
+            ev = self._package(td)
+            log = ev / "healthy" / "serial.log"
+            log.write_text(log.read_text().replace(
+                "rt.deadline_misses=0", "rt.deadline_misses=9"))
+            problems = wt.verify_evidence(ev)
+            self.assertTrue(any("SHA-256" in p for p in problems),
+                            problems)
+
+    def test_verify_missing_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            problems = wt.verify_evidence(Path(td))
+            self.assertEqual(len(problems), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

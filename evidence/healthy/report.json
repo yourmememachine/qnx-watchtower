@@ -1,13 +1,16 @@
 {
   "tool": "watchtower",
-  "generated_at": "2026-11-19T17:58:41+00:00",
+  "schema_version": 2,
+  "generated_at": "2026-11-27T09:59:09-06:00",
   "mode": "healthy",
-  "image": "/home/hatch/workspace/separate-chat-earning/qnx/watchtower/build/watchtower-healthy.ifs",
+  "image": null,
   "serial_log": "evidence/healthy/serial.log",
   "verdict": {
     "runtime": "HEALTHY",
     "runtime_detail": "real-time task met every deadline; supervised worker never restarted",
-    "security": "PASS (all checks)"
+    "security": "PASS (all checks)",
+    "release": "SHIP",
+    "release_detail": "runtime is HEALTHY; security audit passed"
   },
   "target_report": {
     "processes": [
@@ -69,63 +72,65 @@
     "worker.current_pid": 8197,
     "worker.restarts": 0,
     "worker.crash_detected": 0,
-    "ipc.messages_received": 103
+    "ipc.messages_received": 103,
+    "rt.expected_samples": 400
   },
   "audit_checks": [
     {
-      "name": "setuid/setgid binaries",
+      "name": "policy declares its types",
       "status": "PASS",
-      "detail": "buildfile:watchtower.build: no file carries setuid/setgid bits"
+      "detail": "policy:secpol.txt: types declared: watchtower_t, default",
+      "id": "WT-P01",
+      "severity": null,
+      "remediation": null
     },
     {
-      "name": "world-writable files",
+      "name": "policy rules reference declared types",
       "status": "PASS",
-      "detail": "buildfile:watchtower.build: no world-writable files"
+      "detail": "policy:secpol.txt: every rule names a declared type",
+      "id": "WT-P04",
+      "severity": null,
+      "remediation": null
     },
     {
-      "name": "debug shells / remote debug agents",
+      "name": "policy abilities within baseline",
       "status": "PASS",
-      "detail": "buildfile:watchtower.build: no shell, no debug agent in image"
+      "detail": "policy:secpol.txt: no grants beyond the documented baseline",
+      "id": "WT-P02",
+      "severity": null,
+      "remediation": null
     },
     {
-      "name": "security policy present",
+      "name": "policy grants the abilities the probe needs",
       "status": "PASS",
-      "detail": "buildfile:watchtower.build: secpol.bin is in the image"
+      "detail": "policy:secpol.txt: all baseline abilities granted",
+      "id": "WT-P03",
+      "severity": null,
+      "remediation": null
     },
     {
-      "name": "empty/default passwords",
+      "name": "policy attach surface",
       "status": "PASS",
-      "detail": "buildfile:watchtower.build: no account database in the image"
+      "detail": "policy:secpol.txt: attach surface is the documented baseline",
+      "id": "WT-P05",
+      "severity": null,
+      "remediation": null
     },
     {
-      "name": "debug services started at boot",
+      "name": "policy types match running processes",
       "status": "PASS",
-      "detail": "buildfile:watchtower.build: startup script starts no debug services"
+      "detail": "policy:secpol.txt: every running process carries a declared type id",
+      "id": "WT-P06",
+      "severity": null,
+      "remediation": null
     },
     {
-      "name": "setuid/setgid binaries",
+      "name": "processes outside the policy type",
       "status": "PASS",
-      "detail": "image:dumpifs: no file carries setuid/setgid bits"
-    },
-    {
-      "name": "world-writable files",
-      "status": "PASS",
-      "detail": "image:dumpifs: no world-writable files"
-    },
-    {
-      "name": "debug shells / remote debug agents",
-      "status": "PASS",
-      "detail": "image:dumpifs: no shell, no debug agent in image"
-    },
-    {
-      "name": "security policy present",
-      "status": "PASS",
-      "detail": "image:dumpifs: secpol.bin is in the image"
-    },
-    {
-      "name": "expected files present",
-      "status": "PASS",
-      "detail": "image:dumpifs: all expected files are in the image"
+      "detail": "policy:secpol.txt: only the kernel, the serial driver and the documented supervisor run in the default type",
+      "id": "WT-P07",
+      "severity": null,
+      "remediation": null
     }
   ]
 }

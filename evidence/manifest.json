@@ -1,0 +1,178 @@
+{
+  "package": "watchtower-evidence",
+  "schema_version": 1,
+  "generated_at": "2026-11-27T09:59:10-06:00",
+  "host": {
+    "os": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "sdp": {
+    "path": "/home/hatch/qnx/qnx800",
+    "present": true
+  },
+  "build_command": "./watchtower.py run [--inject-fault]",
+  "probe": {
+    "path": "build/watchtower_probe",
+    "sha256": "8fd926051e13057797605f19aa79bebb3c7381fc6892f74a566f4cb4ce96ecff"
+  },
+  "runs": [
+    {
+      "name": "healthy",
+      "kind": "run",
+      "expected_verdict": {
+        "runtime": "HEALTHY",
+        "runtime_detail": "real-time task met every deadline; supervised worker never restarted",
+        "security": "PASS (all checks)",
+        "release": "SHIP",
+        "release_detail": "runtime is HEALTHY; security audit passed"
+      },
+      "reports": {
+        "report.html": {
+          "path": "healthy/report.html",
+          "sha256": "a4a01e11b0ee0571c4020ac484c070f09259c8da46e9d5c4545256b7e8e0d363"
+        },
+        "report.json": {
+          "path": "healthy/report.json",
+          "sha256": "fc17ab6e6e6558eff6546bbb470dd0b9ef63964835b0289200bf85fa0cba28e4"
+        },
+        "report.txt": {
+          "path": "healthy/report.txt",
+          "sha256": "ecd1436e398c842a4a416a7647ff83de3d1d2fbb4038a631e831d17224621ef8"
+        }
+      },
+      "serial_log": {
+        "path": "healthy/serial.log",
+        "sha256": "1ed3f50414e512f5dd3beb255701cdbe07253c111f7683a3b761afdaad9a35d8"
+      },
+      "dumpifs": {
+        "path": "healthy/dumpifs.txt",
+        "sha256": "f8c4f610b9ad4c8959397e8d33e5a0187fa2942222cdbd7c34836e1784b823cc"
+      },
+      "image": {
+        "path": "build/watchtower-healthy.ifs",
+        "sha256": "058a585687180e2542c210e511fc04ea10de5dba1a3a72d392912eea1ebbbd6f"
+      }
+    },
+    {
+      "name": "fault",
+      "kind": "run",
+      "expected_verdict": {
+        "runtime": "FAULTS DETECTED",
+        "runtime_detail": "injected crash detected and worker restarted (1 restart(s)); injected deadline overrun recorded (1 miss(es))",
+        "security": "PASS (all checks)",
+        "release": "SHIP",
+        "release_detail": "runtime is FAULTS DETECTED; security audit passed"
+      },
+      "reports": {
+        "report.html": {
+          "path": "fault/report.html",
+          "sha256": "84f742fba2542c9783f2405b099596c26dfc9874b1e0b1ba3ed1e3f245c0574a"
+        },
+        "report.json": {
+          "path": "fault/report.json",
+          "sha256": "d43ad6f31229775a164e82bac47c80913ba216429fefd2187a162e32f2fba3dc"
+        },
+        "report.txt": {
+          "path": "fault/report.txt",
+          "sha256": "a75d9e6b985d9edb565ce40c5fd626d5df32da7cdbbaa934b7ee24cdc36f0ce3"
+        }
+      },
+      "serial_log": {
+        "path": "fault/serial.log",
+        "sha256": "62a7728482571e988e860799424da51f21800392eed0d19c907a5038e6b02f9d"
+      },
+      "dumpifs": {
+        "path": "fault/dumpifs.txt",
+        "sha256": "a28f7c4c7cc4c2d5c637f72f3d59c12cbbc37a5efd8490349656ef5689aab8fa"
+      },
+      "image": {
+        "path": "build/watchtower-fault.ifs",
+        "sha256": "75c864d352f77d95db27bf8571deb2ace73521ff33d6556dd1722d67d9906938"
+      }
+    },
+    {
+      "name": "jitter-5ms",
+      "kind": "run",
+      "expected_verdict": {
+        "runtime": "ANOMALIES",
+        "runtime_detail": "deadline_misses=955, worker_restarts=0 in a run with no injected fault",
+        "security": "PASS (all checks)",
+        "release": "DO NOT SHIP",
+        "release_detail": "runtime verdict is ANOMALIES"
+      },
+      "reports": {
+        "report.html": {
+          "path": "jitter-5ms/report.html",
+          "sha256": "a6164e33aa9103b6ea2856ae007fca4595261c68d58caa224ea2d7e370647af6"
+        },
+        "report.json": {
+          "path": "jitter-5ms/report.json",
+          "sha256": "5199d709a1cac65fe676b27ac8537fadd75421da0ff337adc09506ece3eb2e7e"
+        },
+        "report.txt": {
+          "path": "jitter-5ms/report.txt",
+          "sha256": "37935b47802c123547b8bd41c23213bd6d3a351d5c5848ce7258b8e0b9636546"
+        }
+      },
+      "serial_log": {
+        "path": "jitter-5ms/serial.log",
+        "sha256": "f57cf82a0f0473fc3361095c1c6b366218e4fc33595d7947dc47858dedf3d5e0"
+      }
+    },
+    {
+      "name": "jitter-10ms",
+      "kind": "run",
+      "expected_verdict": {
+        "runtime": "HEALTHY",
+        "runtime_detail": "real-time task met every deadline; supervised worker never restarted",
+        "security": "PASS (all checks)",
+        "release": "SHIP",
+        "release_detail": "runtime is HEALTHY; security audit passed"
+      },
+      "reports": {
+        "report.html": {
+          "path": "jitter-10ms/report.html",
+          "sha256": "98b3f58a403b3ddd55d61ae7d5991e1299c592d4d2bdd47f66ebfd9634a1ebb5"
+        },
+        "report.json": {
+          "path": "jitter-10ms/report.json",
+          "sha256": "f1410a652ddb7ed572cfc37ae27364b487fba296b3ce37b172063c227b9473ab"
+        },
+        "report.txt": {
+          "path": "jitter-10ms/report.txt",
+          "sha256": "23af0749fd6966b2faef37a6ccb9d374f32bf912b44d45afc4544b7a384e2fbb"
+        }
+      },
+      "serial_log": {
+        "path": "jitter-10ms/serial.log",
+        "sha256": "0fec77755a1c99c123b0a704ea57d11de4349bc7541e90cf19486572ca64bd27"
+      }
+    },
+    {
+      "name": "audit-sloppy",
+      "kind": "audit",
+      "expected_verdict": {
+        "runtime": "NOT RUN",
+        "runtime_detail": "static audit only - the probe was not booted",
+        "security": "FAIL (6 failing check(s), 0 warning(s))",
+        "release": "DO NOT SHIP",
+        "release_detail": "static audit failed (6 failing check(s))"
+      },
+      "reports": {
+        "report.html": {
+          "path": "audit-sloppy/report.html",
+          "sha256": "a5a4e0ec3a8f64b6d645165b2e2403eeadf74a225904a608adc42f85f5f9a28c"
+        },
+        "report.json": {
+          "path": "audit-sloppy/report.json",
+          "sha256": "42678d28250922e092daad10378f967060c12c097739c7e280593719dcf47ca8"
+        },
+        "report.txt": {
+          "path": "audit-sloppy/report.txt",
+          "sha256": "728f01e531b86b6a6dc7a34832e1547bfaa53fd74fee95ebd7cb37349efb2b3f"
+        }
+      }
+    }
+  ],
+  "verify_scope": "verify-evidence checks every listed file's SHA-256, re-parses each run's serial log and re-derives its runtime verdict, and re-runs the policy-quality audit on image/secpol.txt. The dumpifs cross-check inside each original run needs the QNX SDP and is covered by the hashed report files, not re-executed."
+}

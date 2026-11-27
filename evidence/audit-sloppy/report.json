@@ -1,65 +1,106 @@
 {
   "tool": "watchtower",
-  "generated_at": "2026-11-19T18:01:59+00:00",
+  "schema_version": 2,
+  "generated_at": "2026-11-27T09:57:42-06:00",
   "mode": "audit",
   "image": null,
   "serial_log": null,
   "verdict": {
     "runtime": "NOT RUN",
     "runtime_detail": "static audit only - the probe was not booted",
-    "security": "FAIL (10 failing check(s), 0 warning(s))"
+    "security": "FAIL (6 failing check(s), 0 warning(s))",
+    "release": "DO NOT SHIP",
+    "release_detail": "static audit failed (6 failing check(s))"
   },
   "target_report": null,
   "audit_checks": [
     {
       "name": "setuid/setgid binaries",
       "status": "FAIL",
-      "detail": "buildfile:sloppy.build: setuid/setgid bits on: ksh"
+      "detail": "buildfile:sloppy.build: setuid/setgid bits on: ksh",
+      "id": "WT-A01",
+      "severity": "high",
+      "remediation": "Remove the setuid/setgid bits, or drop the file from the image; a boot image should not carry privilege-escalation bits on any binary."
     },
     {
       "name": "world-writable files",
       "status": "FAIL",
-      "detail": "buildfile:sloppy.build: world-writable: app.conf"
+      "detail": "buildfile:sloppy.build: world-writable: app.conf",
+      "id": "WT-A02",
+      "severity": "medium",
+      "remediation": "Tighten the file's perms= in the buildfile (0644 or stricter); world-writable files let any process rewrite them after boot."
     },
     {
       "name": "debug shells / remote debug agents",
       "status": "FAIL",
-      "detail": "buildfile:sloppy.build: remote debug agent in image: qconn; interactive shell also present: ksh, sh"
+      "detail": "buildfile:sloppy.build: remote debug agent in image: qconn; interactive shell also present: ksh, sh",
+      "id": "WT-A03",
+      "severity": "high",
+      "remediation": "Remove the debug agent or shell from the production image; ship it only in a separate debug image."
     },
     {
       "name": "security policy present",
       "status": "FAIL",
-      "detail": "buildfile:sloppy.build: no secpol.bin in the image - the kernel runs with no security policy"
+      "detail": "buildfile:sloppy.build: no secpol.bin in the image - the kernel runs with no security policy",
+      "id": "WT-A04",
+      "severity": "high",
+      "remediation": "Ship a compiled secpol.bin at /proc/boot/secpol.bin and load it with secpolpush in the startup script."
     },
     {
       "name": "empty/default passwords",
       "status": "FAIL",
-      "detail": "buildfile:sloppy.build: empty password for: passwd:root"
+      "detail": "buildfile:sloppy.build: empty password for: passwd:root",
+      "id": "WT-A05",
+      "severity": "high",
+      "remediation": "Set a real password or lock the account; empty and vendor-default passwords are public knowledge."
     },
     {
       "name": "debug services started at boot",
       "status": "FAIL",
-      "detail": "buildfile:sloppy.build: startup script launches: qconn"
+      "detail": "buildfile:sloppy.build: startup script launches: qconn",
+      "id": "WT-A06",
+      "severity": "high",
+      "remediation": "Remove the debug service from the startup script; start it only in a debug image."
     },
     {
-      "name": "setuid/setgid binaries",
-      "status": "FAIL",
-      "detail": "image:watchtower-sloppy.ifs: setuid/setgid bits on: proc/boot/ksh"
+      "name": "policy declares its types",
+      "status": "PASS",
+      "detail": "policy:secpol.txt: types declared: watchtower_t, default",
+      "id": "WT-P01",
+      "severity": null,
+      "remediation": null
     },
     {
-      "name": "world-writable files",
-      "status": "FAIL",
-      "detail": "image:watchtower-sloppy.ifs: world-writable: proc/boot/app.conf"
+      "name": "policy rules reference declared types",
+      "status": "PASS",
+      "detail": "policy:secpol.txt: every rule names a declared type",
+      "id": "WT-P04",
+      "severity": null,
+      "remediation": null
     },
     {
-      "name": "debug shells / remote debug agents",
-      "status": "FAIL",
-      "detail": "image:watchtower-sloppy.ifs: remote debug agent in image: qconn"
+      "name": "policy abilities within baseline",
+      "status": "PASS",
+      "detail": "policy:secpol.txt: no grants beyond the documented baseline",
+      "id": "WT-P02",
+      "severity": null,
+      "remediation": null
     },
     {
-      "name": "security policy present",
-      "status": "FAIL",
-      "detail": "image:watchtower-sloppy.ifs: no secpol.bin in the image"
+      "name": "policy grants the abilities the probe needs",
+      "status": "PASS",
+      "detail": "policy:secpol.txt: all baseline abilities granted",
+      "id": "WT-P03",
+      "severity": null,
+      "remediation": null
+    },
+    {
+      "name": "policy attach surface",
+      "status": "PASS",
+      "detail": "policy:secpol.txt: attach surface is the documented baseline",
+      "id": "WT-P05",
+      "severity": null,
+      "remediation": null
     }
   ]
 }

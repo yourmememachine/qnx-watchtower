@@ -20,18 +20,20 @@ code { background: #f2f2f2; padding: 0 .3rem; }
 </head>
 <body>
 <h1>Watchtower - QNX Health &amp; Security Audit</h1>
-<p>Generated 2026-11-19T17:58:41+00:00 &middot; mode <code>healthy</code>
+<p>Generated 2026-11-27T09:59:09-06:00 &middot; mode <code>healthy</code>
 &middot; target QNX
  8.0.0</p>
 <div class="verdict">
 <p><strong>Runtime:</strong> HEALTHY - real-time task met every deadline; supervised worker never restarted</p>
 <p><strong>Security:</strong> PASS (all checks)</p>
+<p><strong>Release:</strong> SHIP - runtime is HEALTHY; security audit passed</p>
 </div>
 
 <h2>Real-time behaviour</h2>
 <table>
 <tr><th>Period</th><td>50 ms</td></tr>
 <tr><th>Samples</th><td>401</td></tr>
+<tr><th>Expected samples</th><td>400 (duration / period, from the probe's startup line)</td></tr>
 <tr><th>Deadline misses</th><td>0</td></tr>
 <tr><th>Max lateness</th><td>2.74 ms</td></tr>
 </table>
@@ -50,8 +52,8 @@ code { background: #f2f2f2; padding: 0 .3rem; }
 </table>
 <h2>Static image audit</h2>
 <table>
-<tr><th>Status</th><th>Check</th><th>Detail</th></tr>
-<tr><td class='pass'>PASS</td><td>setuid/setgid binaries</td><td>buildfile:watchtower.build: no file carries setuid/setgid bits</td></tr><tr><td class='pass'>PASS</td><td>world-writable files</td><td>buildfile:watchtower.build: no world-writable files</td></tr><tr><td class='pass'>PASS</td><td>debug shells / remote debug agents</td><td>buildfile:watchtower.build: no shell, no debug agent in image</td></tr><tr><td class='pass'>PASS</td><td>security policy present</td><td>buildfile:watchtower.build: secpol.bin is in the image</td></tr><tr><td class='pass'>PASS</td><td>empty/default passwords</td><td>buildfile:watchtower.build: no account database in the image</td></tr><tr><td class='pass'>PASS</td><td>debug services started at boot</td><td>buildfile:watchtower.build: startup script starts no debug services</td></tr><tr><td class='pass'>PASS</td><td>setuid/setgid binaries</td><td>image:dumpifs: no file carries setuid/setgid bits</td></tr><tr><td class='pass'>PASS</td><td>world-writable files</td><td>image:dumpifs: no world-writable files</td></tr><tr><td class='pass'>PASS</td><td>debug shells / remote debug agents</td><td>image:dumpifs: no shell, no debug agent in image</td></tr><tr><td class='pass'>PASS</td><td>security policy present</td><td>image:dumpifs: secpol.bin is in the image</td></tr><tr><td class='pass'>PASS</td><td>expected files present</td><td>image:dumpifs: all expected files are in the image</td></tr>
+<tr><th>Status</th><th>Finding</th><th>Check</th><th>Detail</th></tr>
+<tr><td class='pass'>PASS</td><td>WT-P01</td><td>policy declares its types</td><td>policy:secpol.txt: types declared: watchtower_t, default</td></tr><tr><td class='pass'>PASS</td><td>WT-P04</td><td>policy rules reference declared types</td><td>policy:secpol.txt: every rule names a declared type</td></tr><tr><td class='pass'>PASS</td><td>WT-P02</td><td>policy abilities within baseline</td><td>policy:secpol.txt: no grants beyond the documented baseline</td></tr><tr><td class='pass'>PASS</td><td>WT-P03</td><td>policy grants the abilities the probe needs</td><td>policy:secpol.txt: all baseline abilities granted</td></tr><tr><td class='pass'>PASS</td><td>WT-P05</td><td>policy attach surface</td><td>policy:secpol.txt: attach surface is the documented baseline</td></tr><tr><td class='pass'>PASS</td><td>WT-P06</td><td>policy types match running processes</td><td>policy:secpol.txt: every running process carries a declared type id</td></tr><tr><td class='pass'>PASS</td><td>WT-P07</td><td>processes outside the policy type</td><td>policy:secpol.txt: only the kernel, the serial driver and the documented supervisor run in the default type</td></tr>
 </table>
 </body>
 </html>
