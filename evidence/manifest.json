@@ -1,7 +1,7 @@
 {
   "package": "watchtower-evidence",
   "schema_version": 1,
-  "generated_at": "2026-11-27T09:59:10-06:00",
+  "generated_at": "2026-11-27T10:00:33-06:00",
   "host": {
     "os": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
     "python": "3.12.3"
@@ -174,5 +174,5 @@
       }
     }
   ],
-  "verify_scope": "verify-evidence checks every listed file's SHA-256, re-parses each run's serial log and re-derives its runtime verdict, and re-runs the policy-quality audit on image/secpol.txt. The dumpifs cross-check inside each original run needs the QNX SDP and is covered by the hashed report files, not re-executed."
+  "verify_scope": "verify-evidence checks every listed file's SHA-256, re-parses each run's serial log and re-derives its runtime verdict, and re-runs the policy-quality audit on image/secpol.txt. Files under build/ are local artefacts (gitignored): absence in a fresh clone is noted, not failed; a present file must hash-match. The dumpifs cross-check inside each original run needs the QNX SDP and is covered by the hashed report files, not re-executed."
 }

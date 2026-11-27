@@ -757,7 +757,8 @@ class TestEvidencePackage(unittest.TestCase):
     def test_verify_clean_package(self):
         with tempfile.TemporaryDirectory() as td:
             ev = self._package(td)
-            self.assertEqual(wt.verify_evidence(ev), [])
+            problems, _notes = wt.verify_evidence(ev)
+            self.assertEqual(problems, [])
 
     def test_verify_detects_tampered_log(self):
         with tempfile.TemporaryDirectory() as td:
@@ -765,13 +766,13 @@ class TestEvidencePackage(unittest.TestCase):
             log = ev / "healthy" / "serial.log"
             log.write_text(log.read_text().replace(
                 "rt.deadline_misses=0", "rt.deadline_misses=9"))
-            problems = wt.verify_evidence(ev)
+            problems, _notes = wt.verify_evidence(ev)
             self.assertTrue(any("SHA-256" in p for p in problems),
                             problems)
 
     def test_verify_missing_manifest(self):
         with tempfile.TemporaryDirectory() as td:
-            problems = wt.verify_evidence(Path(td))
+            problems, _notes = wt.verify_evidence(Path(td))
             self.assertEqual(len(problems), 1)
 
 

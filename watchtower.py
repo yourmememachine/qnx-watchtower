@@ -1571,9 +1571,12 @@ def build_manifest(evidence_dir):
             "verify-evidence checks every listed file's SHA-256, "
             "re-parses each run's serial log and re-derives its "
             "runtime verdict, and re-runs the policy-quality audit "
-            "on image/secpol.txt. The dumpifs cross-check inside "
-            "each original run needs the QNX SDP and is covered by "
-            "the hashed report files, not re-executed."),
+            "on image/secpol.txt. Files under build/ are local "
+            "artefacts (gitignored): absence in a fresh clone is "
+            "noted, not failed; a present file must hash-match. "
+            "The dumpifs cross-check inside each original run "
+            "needs the QNX SDP and is covered by the hashed "
+            "report files, not re-executed."),
     }
     return manifest
 
@@ -1589,20 +1592,34 @@ def cmd_evidence_manifest(args):
 
 
 def verify_evidence(evidence_dir):
-    """Check an evidence package; returns a list of problems."""
+    """Check an evidence package; returns (problems, notes).
+
+    Files under build/ are local artefacts - the directory is
+    gitignored, so a fresh clone legitimately does not have them.
+    Their absence is a note, not a failure; a build artefact that
+    IS present but hashes differently is a problem, because the
+    bytes on disk are then not the bytes the manifest records.
+    """
     evidence_dir = Path(evidence_dir)
     root = evidence_dir.parent
     problems = []
+    notes = []
     manifest_path = evidence_dir / "manifest.json"
     if not manifest_path.exists():
-        return ["evidence/manifest.json is missing"]
+        return ["evidence/manifest.json is missing"], notes
     manifest = json.loads(manifest_path.read_text())
 
     def check_file(entry, what):
-        path = root / entry["path"] if entry["path"].startswith("build/") \
+        is_build = entry["path"].startswith("build/")
+        path = root / entry["path"] if is_build \
             else evidence_dir / entry["path"]
         if not path.exists():
-            problems.append(f"{what}: missing file {entry['path']}")
+            if is_build:
+                notes.append(
+                    f"{what}: build artefact not present "
+                    f"({entry['path']}) - expected in a fresh clone")
+            else:
+                problems.append(f"{what}: missing file {entry['path']}")
         elif _sha256(path) != entry["sha256"]:
             problems.append(f"{what}: SHA-256 mismatch for {entry['path']}")
 
@@ -1635,11 +1652,13 @@ def verify_evidence(evidence_dir):
             problems.append(
                 "policy audit now FAILs on: "
                 + ", ".join(c["name"] for c in fails))
-    return problems
+    return problems, notes
 
 
 def cmd_verify_evidence(args):
-    problems = verify_evidence(Path(args.evidence_dir))
+    problems, notes = verify_evidence(Path(args.evidence_dir))
+    for n in notes:
+        print(f"note: {n}")
     if problems:
         for p in problems:
             print(f"FAIL: {p}")
