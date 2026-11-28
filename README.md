@@ -198,6 +198,15 @@ release artefact. The timing numbers in it are defined in
 a miss, how accumulated pulses are handled, and why QEMU numbers
 are not hardware numbers.
 
+The rendered HTML report for the healthy run in `evidence/healthy/`
+(first page):
+
+![Watchtower HTML report — healthy run](evidence/report-healthy.png)
+
+The same report for the deliberately misconfigured image below
+(failing checks, each with its fix) is at
+`evidence/report-audit-sloppy.png`.
+
 ### The sloppy fixture
 
 `image/sloppy.build` is an intentionally misconfigured image —
